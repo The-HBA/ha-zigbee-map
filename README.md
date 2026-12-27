@@ -10,7 +10,7 @@ No cloud, no account, nothing leaves your network.
 
 This is an independent community project, not affiliated with Zigbee2MQTT.
 
-**Status:** v0.1.0, a first version. So far it was tested with a made-up home of 52 devices and a simulated Zigbee2MQTT, not yet on a real network. Please [report](https://github.com/The-HBA/ha-zigbee-map/issues) anything that looks wrong.
+**Status:** v0.1.0, a first version. It was tested with a made-up home and with one scan of a real network, where every reading was the same as in Zigbee2MQTT's own answer. The schedule and restoring a backup were not tried in a real home yet. Please [report](https://github.com/The-HBA/ha-zigbee-map/issues) anything that looks wrong.
 
 ## What it does
 

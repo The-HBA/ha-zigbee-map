@@ -411,7 +411,7 @@ var T1=globalThis,$1=T1.ShadowRoot&&(T1.ShadyCSS===void 0||T1.ShadyCSS.nativeSha
       </div>
       <div class="kv"><span>Best link ${O("lqi")}</span><b>${H.best===null?i`<span class="q">No data ${O("nodata")}</span>`:I($(H.best,V),i`<span class="num">${H.best}</span>`)}</b></div>
       ${o?d:i`
-        <div class="kv"><span>Last seen</span><b>${H.last_seen?i`<span title=${this.store.when(H.last_seen)}>${d1(H.last_seen,Date.now())}</span>`:"Unknown"}</b></div>
+        ${H.type==="Coordinator"?d:i`<div class="kv"><span>Last seen</span><b>${H.last_seen?i`<span title=${this.store.when(H.last_seen)}>${d1(H.last_seen,Date.now())}</span>`:"Unknown"}</b></div>`}
         ${H.battery===null?d:i`<div class="kv"><span>Battery</span><b class="q">${s(H.battery<=15?Q2:U2,18)}${Math.round(H.battery)} %</b></div>`}`}
       ${H.model?i`<div class="kv"><span>Model</span><b>${[H.vendor,H.model].filter(Boolean).join(" ")}</b></div>`:d}
       ${H.ha_device||l?i`<div class="btns">

@@ -195,6 +195,39 @@ async def test_a_start_of_zigbee2mqtt_is_not_a_sign_of_life(hass: HomeAssistant,
     assert PLUG not in entry.runtime_data.scanner.last_message
 
 
+async def test_a_start_of_home_assistant_is_not_a_sign_of_life(hass: HomeAssistant, entry: Any, freezer: Any) -> None:
+    """Half a minute after it, Zigbee2MQTT says "online" once more and sends every old state again."""
+    heard = entry.runtime_data.scanner.last_message
+    async_fire_mqtt_message(hass, "zigbee2mqtt/bridge/state", '{"state":"online"}', retain=True)
+    freezer.tick(30)
+    async_fire_mqtt_message(hass, "zigbee2mqtt/bridge/state", '{"state":"online"}')
+    async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen", "{}")
+    assert PLUG not in heard
+    freezer.tick(61)
+    async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen", "{}")
+    assert PLUG in heard
+
+
+async def test_the_scan_knows_best_when_a_device_was_last_seen(
+    hass: HomeAssistant, entry: Any, scan: Any, freezer: Any
+) -> None:
+    hub = entry.runtime_data
+
+    async def seen() -> dict[str, Any]:
+        return {device["ieee"]: device["last_seen"] for device in (await hub.async_overview())["devices"]}
+
+    async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen", "{}")  # an old state, sent again
+    freezer.tick(5)
+    long_ago = 1_600_000_000_000
+    await scan([item | {"lastSeen": long_ago} for item in NODES])
+    assert (await seen())[PLUG] == long_ago
+    assert (await seen())[HUB] is None  # Zigbee2MQTT's time for the coordinator says nothing
+    freezer.tick(5)
+    async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen", "{}")
+    assert (await seen())[PLUG] > long_ago
+    assert (await seen())[LAMP] == long_ago
+
+
 async def test_everything_survives_a_restart(hass: HomeAssistant, entry: Any, scan: Any) -> None:
     async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen", "{}")
     await scan()

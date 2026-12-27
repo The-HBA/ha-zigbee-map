@@ -25,7 +25,8 @@ from .const import LATE_ANSWER_S, TRIGGER_EXTERNAL
 
 _LOGGER = logging.getLogger(__name__)
 
-#: Zigbee2MQTT sends every device's last state when it starts; that is not a sign of life.
+#: Zigbee2MQTT sends every device's last state when it starts, and again half a minute after Home
+#: Assistant starts, each time right after its own "online". That is not a sign of life.
 START_NOISE = timedelta(seconds=60)
 
 
@@ -88,7 +89,7 @@ class Scanner:
     @callback
     def _on_state(self, msg: mqtt.ReceiveMessage) -> None:
         online = _online(msg.payload)
-        if online and not self.bridge_online and not msg.retain:
+        if online and not msg.retain:
             self._online_since = dt_util.utcnow()
         self.bridge_online = online
         self._on_change()

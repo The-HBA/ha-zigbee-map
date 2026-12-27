@@ -296,7 +296,7 @@ export class MapArea extends Area {
       </div>
       <div class="kv"><span>Best link ${help("lqi")}</span><b>${device.best === null ? html`<span class="q">No data ${help("nodata")}</span>` : swatch(quality(device.best, settings), html`<span class="num">${device.best}</span>`)}</b></div>
       ${old ? nothing : html`
-        <div class="kv"><span>Last seen</span><b>${device.last_seen ? html`<span title=${this.store.when(device.last_seen)}>${ago(device.last_seen, Date.now())}</span>` : "Unknown"}</b></div>
+        ${device.type === "Coordinator" ? nothing : html`<div class="kv"><span>Last seen</span><b>${device.last_seen ? html`<span title=${this.store.when(device.last_seen)}>${ago(device.last_seen, Date.now())}</span>` : "Unknown"}</b></div>`}
         ${device.battery === null ? nothing : html`<div class="kv"><span>Battery</span><b class="q">${icon(device.battery <= 15 ? mdiBatteryAlertVariantOutline : mdiBattery, 18)}${Math.round(device.battery)} %</b></div>`}`}
       ${device.model ? html`<div class="kv"><span>Model</span><b>${[device.vendor, device.model].filter(Boolean).join(" ")}</b></div>` : nothing}
       ${device.ha_device || z2m

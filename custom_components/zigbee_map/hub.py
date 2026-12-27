@@ -439,6 +439,19 @@ class Hub:
                     continue
         return None
 
+    def _last_seen(self, ieee: str, node: dict[str, Any] | None) -> int | None:
+        """When a device was last heard, in milliseconds since 1970.
+
+        Zigbee2MQTT knows it best and says it in every scan. A message counts only when it came after that:
+        an earlier one can be an old state that was sent again.
+        """
+        message = self.scanner.last_message.get(ieee)
+        heard = int(message.timestamp() * 1000) if message else None
+        told = node["last_seen"] if node else None
+        if told is None or message is None:
+            return heard if told is None else told
+        return heard if message > datetime.fromisoformat(self.latest["at"]) else told
+
     def devices(self, layout: dict[str, Any]) -> list[dict[str, Any]]:
         """Every device known from the last scan, from Zigbee2MQTT now, or from the plan."""
         areas = self.areas()
@@ -465,9 +478,7 @@ class Hub:
             name = facts["name"]
             ha_area = ha_device.area_id if ha_device else None
             room = layout["rooms"].get(ieee)
-            seen = [at.timestamp() * 1000 for at in [self.scanner.last_message.get(ieee)] if at]
-            if node and node["last_seen"]:
-                seen.append(node["last_seen"])
+            seen = self._last_seen(ieee, node)
             result.append(
                 {
                     "ieee": ieee,
@@ -480,7 +491,7 @@ class Hub:
                     "suggested": rooms.suggestion(name, ha_area, areas, on_plan(ieee)),
                     "position": layout["positions"].get(ieee),
                     "online": self.scanner.available.get(ieee),
-                    "last_seen": int(max(seen)) if seen else None,
+                    "last_seen": None if facts["type"] == protocol.COORDINATOR else seen,
                     "battery": self._battery(ha_device.id, entities) if ha_device else None,
                     "ha_device": ha_device.id if ha_device else None,
                     # In the network now? None while Zigbee2MQTT's device list is not known.
