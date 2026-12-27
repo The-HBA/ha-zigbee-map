@@ -58,6 +58,12 @@ export class MapArea extends Area {
       :host([narrow]) .side { overflow: visible; }
       .panel { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); column-gap: 32px; }
       .panel .row { border: 0; }
+      .panel.view { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); }
+      .panel.view .t { min-height: 26px; }
+      :host(:not([narrow])) .panel.view .ct { min-height: 46px; }
+      :host([narrow]) .panel .tog { flex-wrap: nowrap; }
+      :host([narrow]) .panel .tog .lb { flex-basis: auto; }
+      :host([narrow]) .panel .tog .ct { padding: 0; }
       .btn[aria-expanded="true"], .btn.on { border-color: var(--primary-color); background: var(--sel); }
       .head { display: flex; align-items: flex-start; gap: 8px; }
       .head h3 { margin: 0; font-size: 17px; font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; padding-top: 6px; }
@@ -239,13 +245,13 @@ export class MapArea extends Area {
 
   private viewPanel() {
     const { prefs } = this.store;
-    return html`<div class="panel">
+    return html`<div class="panel view">
       <div class="row under"><span class="lb"><span class="t">Links ${help("links")}</span></span><span class="ct">
         ${seg<LinkFilter>("Links", [["best", "Main"], ["weak", "Weak"], ["all", "All"], ["none", "None"]], prefs.links, (links) => this.store.keep({ links }))}</span></div>
       <div class="row under"><span class="lb"><span class="t">Direction ${help("direction")}</span></span><span class="ct">
         ${seg("Direction", [["weaker", "Weaker"], ["stronger", "Stronger"]] as const, prefs.direction, (direction) => this.store.keep({ direction }))}</span></div>
-      <div class="row"><span class="lb">Names</span>${toggle("Names", prefs.names, (names) => this.store.keep({ names }))}</div>
-      ${this.store.darkTheme ? html`<div class="row"><span class="lb"><span class="t">Dark plan ${help("dark")}</span></span>${toggle("Dark plan", prefs.dark, (dark) => this.store.keep({ dark }))}</div>` : nothing}
+      <div class="row under tog"><span class="lb"><span class="t">Names</span></span><span class="ct">${toggle("Names", prefs.names, (names) => this.store.keep({ names }))}</span></div>
+      ${this.store.darkTheme ? html`<div class="row under tog"><span class="lb"><span class="t">Dark plan ${help("dark")}</span></span><span class="ct">${toggle("Dark plan", prefs.dark, (dark) => this.store.keep({ dark }))}</span></div>` : nothing}
     </div>`;
   }
 

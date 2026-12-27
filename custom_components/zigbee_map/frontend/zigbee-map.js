@@ -382,13 +382,13 @@ var R1=globalThis,D1=R1.ShadowRoot&&(R1.ShadyCSS===void 0||R1.ShadyCSS.nativeSha
         <input class="txt grow" type="search" placeholder="Search" aria-label="Search devices" .value=${C.text} @input=${M=>H({text:M.target.value})} />
         ${c2(C)?i`<button class="ico" aria-label="Clear the filter" @click=${()=>this.filter=u2}>${s(d1,20)}</button>`:p}
       </span></div>
-    </div>`}viewPanel(){let{prefs:C}=this.store;return i`<div class="panel">
+    </div>`}viewPanel(){let{prefs:C}=this.store;return i`<div class="panel view">
       <div class="row under"><span class="lb"><span class="t">Links ${k("links")}</span></span><span class="ct">
         ${H1("Links",[["best","Main"],["weak","Weak"],["all","All"],["none","None"]],C.links,H=>this.store.keep({links:H}))}</span></div>
       <div class="row under"><span class="lb"><span class="t">Direction ${k("direction")}</span></span><span class="ct">
         ${H1("Direction",[["weaker","Weaker"],["stronger","Stronger"]],C.direction,H=>this.store.keep({direction:H}))}</span></div>
-      <div class="row"><span class="lb">Names</span>${j("Names",C.names,H=>this.store.keep({names:H}))}</div>
-      ${this.store.darkTheme?i`<div class="row"><span class="lb"><span class="t">Dark plan ${k("dark")}</span></span>${j("Dark plan",C.dark,H=>this.store.keep({dark:H}))}</div>`:p}
+      <div class="row under tog"><span class="lb"><span class="t">Names</span></span><span class="ct">${j("Names",C.names,H=>this.store.keep({names:H}))}</span></div>
+      ${this.store.darkTheme?i`<div class="row under tog"><span class="lb"><span class="t">Dark plan ${k("dark")}</span></span><span class="ct">${j("Dark plan",C.dark,H=>this.store.keep({dark:H}))}</span></div>`:p}
     </div>`}networkCard(C){let{settings:H}=this.data,V=this.store.old??this.data.scan;if(!V)return Z("Your network",i`<div class="empty">${s(U1,40)}<h3>No scan yet</h3>
         <p>${this.store.admin?"A scan asks every router which devices it hears. It takes some minutes, and devices can react slowly while it runs.":"An administrator can start the first scan."}</p></div>`);let M=C.map(e=>({device:e,why:$5(e,H)})).filter(e=>e.why!==null).sort((e,t)=>e.why.rank-t.why.rank||e.device.name.localeCompare(t.device.name));return i`
       ${Z("Your network",i`<div class="numbers num">
@@ -456,6 +456,12 @@ var R1=globalThis,D1=R1.ShadowRoot&&(R1.ShadyCSS===void 0||R1.ShadyCSS.nativeSha
       :host([narrow]) .side { overflow: visible; }
       .panel { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); column-gap: 32px; }
       .panel .row { border: 0; }
+      .panel.view { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); }
+      .panel.view .t { min-height: 26px; }
+      :host(:not([narrow])) .panel.view .ct { min-height: 46px; }
+      :host([narrow]) .panel .tog { flex-wrap: nowrap; }
+      :host([narrow]) .panel .tog .lb { flex-basis: auto; }
+      :host([narrow]) .panel .tog .ct { padding: 0; }
       .btn[aria-expanded="true"], .btn.on { border-color: var(--primary-color); background: var(--sel); }
       .head { display: flex; align-items: flex-start; gap: 8px; }
       .head h3 { margin: 0; font-size: 17px; font-weight: 600; flex: 1; min-width: 0; overflow-wrap: anywhere; padding-top: 6px; }
