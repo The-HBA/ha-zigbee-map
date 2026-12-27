@@ -103,7 +103,7 @@ export class MapArea extends Area {
     const now = new Map(this.data.devices.map((d) => [d.ieee, d]));
     return old.devices.map((row) => ({
       ...(now.get(row.ieee) ?? {
-        ieee: row.ieee, model: null, vendor: null, room: null, room_from: null, suggested: null, position: null, last_seen: null,
+        ieee: row.ieee, model: null, vendor: null, room: null, kind: null, icon: null, room_from: null, suggested: null, position: null, last_seen: null,
         battery: null, ha_device: null, joined: false,
       }),
       name: row.name, type: row.type, best: row.best, links: row.links, answered: row.answered, scanned: true, online: null,

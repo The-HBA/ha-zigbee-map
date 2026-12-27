@@ -495,6 +495,9 @@ class Hub:
                     "vendor": facts["vendor"],
                     "room": room,
                     "room_from": room_from,
+                    # What it is, and the icon chosen instead.
+                    "kind": now["kind"] if now else None,
+                    "icon": layout["icons"].get(ieee),
                     "suggested": None if room else rooms.suggestion(name, areas, on_plan(ieee)),
                     "position": layout["positions"].get(ieee),
                     "online": self.scanner.available.get(ieee),
@@ -517,6 +520,7 @@ class Hub:
                 "floors": self.db.floors(),
                 "positions": self.db.positions(),
                 "rooms": self.db.rooms(),
+                "icons": self.db.icons(),
                 "shapes": self.db.shapes(),
             }
 

@@ -145,6 +145,7 @@ async def test_who_may_look_and_who_may_change(
         "floor/delete": {"floor": floor},
         "position/set": {"ieee": PLUG, "floor": floor, "pixel": [1, 1]},
         "rooms/set": {"rooms": {}},
+        "icons/set": {"icons": {}},
         "import/undo": {},
     }
     for name, fields in changes.items():
@@ -197,6 +198,28 @@ async def test_the_area_in_home_assistant_is_the_room(hass: HomeAssistant, entry
     assert await lamp() == (hall.id, "page", None)
     await ws("rooms/set", rooms={LAMP: None})
     assert await lamp() == (None, None, {"area_id": hall.id, "source": "name"})
+
+
+async def test_an_icon_can_be_chosen(entry: Any, ws: Any, scan: Any) -> None:
+    await scan()
+
+    async def lamp() -> tuple[Any, ...]:
+        view = await entry.runtime_data.async_overview()
+        return next((d["kind"], d["icon"]) for d in view["devices"] if d["ieee"] == LAMP)
+
+    assert await lamp() == ("light", None)
+    await ws("icons/set", icons={LAMP: "ceiling", PLUG: "tv"})
+    assert await lamp() == ("light", "ceiling")
+    assert (await ws("icons/set", icons={LAMP: "rocket"}))["code"] == "invalid_format"
+    await ws("icons/set", icons={LAMP: None})
+    assert await lamp() == ("light", None)
+    db = entry.runtime_data.db
+    assert db.icons() == {PLUG: "tv"}
+    # An icon only a newer version knows is not shown, and not lost either.
+    db.set_meta("icons", {PLUG: "hologram"})
+    db.set_icons({LAMP: "lamp"})
+    assert db.icons() == {LAMP: "lamp"}
+    assert db.get_meta("icons")[PLUG] == "hologram"
 
 
 async def test_history_and_old_scans(entry: Any, ws: Any, scan: Any) -> None:

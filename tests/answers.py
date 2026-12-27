@@ -61,6 +61,7 @@ DEVICES = [
      "definition": item["definition"], "disabled": False}
     for item in NODES
 ] + [{"ieee_address": "0x0000000000000009", "type": "GreenPower", "friendly_name": "switch", "definition": None}]
+DEVICES[2]["definition"] = {**DEVICES[2]["definition"], "exposes": [{"type": "light", "features": []}]}  # the lamp
 
 
 def answer(request: dict[str, Any], nodes: Any = None, links: Any = None) -> dict[str, Any]:

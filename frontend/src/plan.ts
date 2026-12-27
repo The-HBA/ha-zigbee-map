@@ -6,6 +6,7 @@
  */
 import { css, html, LitElement, nothing, svg, type PropertyValues } from "lit";
 import { mdiAlertCircle, mdiFitToPageOutline, mdiMinus, mdiPlus } from "@mdi/js";
+import { iconOf } from "./icons";
 import {
   besideWall, box, canClose, corner, divided, findWalls, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, onWalls, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
   type Direction, type View, type Wall,
@@ -174,6 +175,10 @@ export class PlanView extends LitElement {
       .shape.q-weak { stroke: var(--q-weak); }
       .shape.q-none { stroke: var(--t2); stroke-dasharray: 3 2.5; stroke-width: 2; }
       .core { fill: var(--primary-text-color); }
+      .shape.with { stroke-width: 2.2; }
+      .shape.with.q-none { stroke-width: 1.8; }
+      .icon { fill: var(--primary-text-color); }
+      .q-none + .icon { fill: var(--t2); }
       .hub .shape { fill: var(--primary-color); stroke: var(--bg); stroke-width: 2; }
       .hub path { fill: var(--text-primary-color, #fff); }
       .off .shape { fill: var(--disabled-color, #9e9e9e); }
@@ -591,7 +596,8 @@ export class PlanView extends LitElement {
     const on = device.ieee === this.selected;
     const hub = device.type === "Coordinator";
     const router = device.type === "Router";
-    const radius = hub ? 14 : router ? 9 : 7.5;
+    const picture = hub ? null : iconOf(device);
+    const radius = hub ? 14 : picture ? (router ? 11.5 : 10.5) : router ? 9 : 7.5;
     const cross = this.otherFloor.get(device.ieee);
     return svg`<g class="dev ${on ? "on" : ""} ${hub ? "hub" : ""} ${device.online === false ? "off" : ""} ${this.faded.has(device.ieee) ? "faded" : ""} ${device.position?.auto ? "auto" : ""}"
         transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" data-ieee=${device.ieee} role="button" tabindex="0"
@@ -606,6 +612,8 @@ export class PlanView extends LitElement {
           ? svg`<path class="shape" d="M0 -15 L13 -7.5 V7.5 L0 15 L-13 7.5 V-7.5 Z" style="fill:var(--primary-color)"></path>
               <circle r="3.4" fill="var(--text-primary-color, #fff)"></circle>
               <circle r="7.2" fill="none" stroke="var(--text-primary-color, #fff)" stroke-width="1.8"></circle>`
+          : picture
+            ? svg`${router ? svg`<circle class="shape with q-${q}" r="11.5"></circle>` : svg`<rect class="shape with q-${q}" x="-10" y="-10" width="20" height="20" rx="5.5"></rect>`}<path class="icon" transform="translate(-7 -7) scale(0.5833)" d=${picture[1]}></path>`
           : router
             ? svg`<circle class="shape q-${q}" r="9"></circle><circle class="core" r="3"></circle>`
             : svg`<rect class="shape q-${q}" x="-7" y="-7" width="14" height="14" rx="3.5"></rect>`
@@ -683,7 +691,7 @@ export class PlanView extends LitElement {
         const [x, y] = places.get(d.ieee)!;
         const w = this.width(d.name);
         const mid = this.inside(x, w);
-        return [mid - w / 3, mid, mid + w / 3].map((at): Point => [at, y + 23]);
+        return [mid - w / 3, mid, mid + w / 3].map((at): Point => [at, y + 25]);
       }),
     );
 

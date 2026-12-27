@@ -16,8 +16,8 @@ This is an independent community project, not affiliated with Zigbee2MQTT.
 
 | Area | What you get |
 |---|---|
-| **Map** | Devices on the plan, links coloured and dashed by signal, filters by room, type and quality, both directions of a link, distance in metres, the likely next router of a battery device |
-| **Edit plan** | Upload, scale by a line, drag or tap to place, replace a plan without losing positions, draw your Home Assistant areas with a rectangle or a pen. A new device goes into its room by itself, unless you switch that off |
+| **Map** | Devices on the plan, each with an icon of what it is, links coloured and dashed by signal, filters by room, type and quality, both directions of a link, distance in metres, the likely next router of a battery device |
+| **Edit plan** | Upload, scale by a line, drag or tap to place, replace a plan without losing positions, draw your Home Assistant areas with a rectangle or a pen. All devices by area, with an icon you can change. A new device goes into its room by itself, unless you switch that off |
 | **History** | Charts over time, comparison of any two scans, the signal of one device per day, every kept scan on the map |
 | **Settings** | Scan every few hours, daily or weekly; how many scans to keep; limits for good and weak; who may look; export and import |
 
@@ -29,7 +29,7 @@ This is an independent community project, not affiliated with Zigbee2MQTT.
 </p>
 <p align="center">
   <img src="docs/images/phone-map.png" alt="The map on a phone with one device chosen" width="30%">
-  <img src="docs/images/phone-edit.png" alt="Placing a device on a phone: tap it, then tap its spot" width="30%">
+  <img src="docs/images/phone-edit.png" alt="The devices by area on a phone, one of them open with its room and its icon" width="30%">
   <img src="docs/images/phone-settings.png" alt="Scan schedule and storage settings on a phone" width="30%">
 </p>
 <p align="center">

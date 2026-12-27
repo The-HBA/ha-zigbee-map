@@ -405,8 +405,8 @@ export interface Label {
 }
 
 /** The names that fit without lying on each other or on a device; the lowest rank goes first. */
-export function placeLabels(labels: Label[], radius = 13, height = 15): Set<string> {
-  const taken: Box[] = labels.map((l) => ({ left: l.x - 9, right: l.x + 9, top: l.y - 9, bottom: l.y + 9 }));
+export function placeLabels(labels: Label[], radius = 15, height = 15): Set<string> {
+  const taken: Box[] = labels.map((l) => ({ left: l.x - 11, right: l.x + 11, top: l.y - 11, bottom: l.y + 11 }));
   const shown = new Set<string>();
   const order = labels.map((label, index) => ({ label, index })).sort((a, b) => a.label.rank - b.label.rank);
   for (const { label, index } of order) {

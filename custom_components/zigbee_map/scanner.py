@@ -20,7 +20,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
-from . import protocol
+from . import kinds, protocol
 from .const import LATE_ANSWER_S, TRIGGER_EXTERNAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -108,6 +108,7 @@ class Scanner:
                 "type": raw["type"],
                 "model": definition.get("model") or raw.get("model_id"),
                 "vendor": definition.get("vendor") or raw.get("manufacturer"),
+                "kind": kinds.kind_of(definition),
                 "disabled": bool(raw.get("disabled")),
             }
         self.devices = devices

@@ -20,6 +20,7 @@ import zlib
 
 from . import geometry, protocol, shapes
 from .const import MAX_FLOORS, UNSCALED_WIDTH_M
+from .kinds import KINDS
 
 SCHEMA_VERSION = 1
 MAX_FAILURES = 100
@@ -668,6 +669,17 @@ class Database:
 
     def rooms(self) -> dict[str, str]:
         return {row["ieee"]: row["area"] for row in self._all("SELECT * FROM rooms")}
+
+    def icons(self) -> dict[str, str]:
+        """The icons chosen on the page, by device."""
+        icons = self.get_meta("icons")
+        return {k: v for k, v in icons.items() if isinstance(v, str) and v in KINDS} if isinstance(icons, dict) else {}
+
+    def set_icons(self, icons: Mapping[str, str | None]) -> None:
+        with self._lock:
+            stored = self.get_meta("icons")  # with icons that only a newer version knows
+            merged = {**(stored if isinstance(stored, dict) else {}), **icons}
+            self.set_meta("icons", {k: v for k, v in merged.items() if v is not None})
 
     def set_rooms(self, rooms: Mapping[str, str | None]) -> None:
         with self._write() as con:

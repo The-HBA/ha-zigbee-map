@@ -86,6 +86,10 @@ export interface Device {
   model: string | null;
   vendor: string | null;
   room: string | null;
+  /** What it is, from what Zigbee2MQTT says it can do; null when nothing fits. */
+  kind: string | null;
+  /** The icon chosen on this page instead. */
+  icon: string | null;
   /** Its area in Home Assistant, or chosen on this page for a device without one. */
   room_from: "home_assistant" | "page" | null;
   /** A guess for a device without a room. */

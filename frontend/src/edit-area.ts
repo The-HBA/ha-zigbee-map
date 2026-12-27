@@ -1,17 +1,20 @@
 /** Edit plan: put devices on it; floors with their pictures and scale; rooms, drawn on it. */
 import { css, html, nothing } from "lit";
 import {
-  mdiArrowLeft, mdiArrowRight, mdiCheck, mdiDeleteOutline, mdiMapMarkerOff, mdiPencilOutline, mdiPlus, mdiRuler, mdiUndo,
+  mdiArrowLeft, mdiArrowRight, mdiCheck, mdiChevronRight, mdiCircleSmall, mdiDeleteOutline, mdiMapMarkerOff, mdiPencilOutline, mdiPlus, mdiRuler, mdiUndo,
   mdiUpload, mdiVectorCombine, mdiVectorCurve, mdiVectorRectangle, mdiVectorSquare,
 } from "@mdi/js";
 import { Area, place } from "./area";
+import { ICONS, iconOf } from "./icons";
 import { bent, canClose, metres as metresText, metresBetween, movedPath, plural, roomOf, toImage, toPlan } from "./logic";
 import type { PlanMode, PlanView } from "./plan";
 import { shared } from "./styles";
 import type { Device, Floor, Point, RoomNode, Shape } from "./types";
-import { fire, group, help, icon, note, row, select, subTabs, toast, toggle } from "./ui";
+import { fire, group, help, icon, note, row, seg, select, subTabs, toast, toggle } from "./ui";
 
 type Tab = "devices" | "floors" | "rooms";
+const NO_AREA = "Without an area";
+const about = (device: Device): string => [device.type === "EndDevice" ? "Battery device" : device.type, device.model].filter(Boolean).join(", ");
 type Tool = "" | "scale" | "lineup" | "room";
 
 /** The room being drawn: with the rectangle or the pen until it is closed, then corner by corner. */
@@ -38,6 +41,9 @@ export class EditArea extends Area {
     ghost: { state: true },
     drawing: { state: true },
     back: { state: true },
+    openAreas: { state: true },
+    only: { state: true },
+    picking: { state: true },
   };
   tab: Tab = (place.tab as Tab) || "devices";
   chosen: string | null = null;
@@ -49,6 +55,14 @@ export class EditArea extends Area {
   busy = false;
   ghost: { name: string; x: number; y: number } | null = null;
   drawing: Drawing | null = null;
+  /** The areas opened in the list of devices. */
+  openAreas: Set<string> = new Set();
+  /** Only devices that are not on a plan. */
+  only = false;
+  /** The icons to choose from are open. */
+  picking = false;
+  /** The device was chosen in the list, not on the plan. */
+  private fromList = false;
   /** Takes the last change of the plan back. */
   back: (() => Promise<unknown>) | null = null;
   /** Counts what makes Undo pointless, so a late answer does not bring it back. */
@@ -69,7 +83,21 @@ export class EditArea extends Area {
       .side { max-height: calc(100dvh - 250px); overflow-y: auto; scrollbar-width: thin; min-width: 0; }
       :host([narrow]) .side { max-height: none; overflow: visible; }
       .undo { margin-left: auto; }
-      .list h4 { font-size: 12px; font-weight: 500; color: var(--t2); margin: 10px 0 2px; }
+      .find { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+      .find .txt { flex: 1 1 140px; min-width: 0; }
+      .list { display: flex; flex-direction: column; }
+      .area { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 -8px; padding: 0 8px 0 4px; border: 0; border-radius: 9px; background: none; text-align: left; font-weight: 500; cursor: pointer; }
+      .area:hover { background: var(--hov); }
+      .area .im { flex: 1; min-width: 0; }
+      .area .is { font-size: 12px; font-weight: 400; color: var(--t2); }
+      .area svg { color: var(--t2); transition: transform 0.15s; }
+      .area[aria-expanded="true"] svg { transform: rotate(90deg); }
+      .in-area { margin-left: 8px; }
+      .inside { margin: 0 0 8px 8px; padding: 0 0 6px 10px; border-left: 2px solid var(--primary-color); }
+      .mark { flex: none; display: flex; color: var(--t2); }
+      .icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; padding: 4px 0 8px; }
+      .icons .ico { width: 100%; height: 44px; border-radius: 9px; }
+      .icons .ico[aria-pressed="true"] { background: var(--sel); color: var(--primary-color); }
       .item { touch-action: pan-y; }
       .ghost { position: fixed; z-index: 90; pointer-events: none; transform: translate(-50%, -50%); padding: 6px 12px; border-radius: 16px; background: var(--primary-color); color: var(--text-primary-color, #fff); font-size: 12px; font-weight: 500; white-space: nowrap; }
       .drop { border: 2px dashed var(--line); border-radius: var(--r); padding: 28px 16px; text-align: center; color: var(--t2); }
@@ -95,7 +123,7 @@ export class EditArea extends Area {
   protected override render() {
     return html`<div class="ah"><h2>Edit plan</h2><p>Only this page changes: nothing in Home Assistant or Zigbee2MQTT.</p></div>
       ${subTabs<Tab>([["devices", "Devices"], ["floors", "Floor plans"], ["rooms", "Rooms"]], this.tab, (tab) => { this.tab = tab; this.stopTool(); })}
-      ${this.data.floors.length ? this.planTab() : html`${this.noFloor()}${this.tab === "rooms" ? this.roomLists() : nothing}`}
+      ${this.data.floors.length ? this.planTab() : html`${this.noFloor()}${this.tab === "devices" ? this.deviceCards(this.devices.find((d) => d.ieee === this.chosen) ?? null) : nothing}`}
       ${this.ghost ? html`<div class="ghost" style="left:${this.ghost.x}px;top:${this.ghost.y}px">${this.ghost.name}</div>` : nothing}`;
   }
 
@@ -188,7 +216,7 @@ export class EditArea extends Area {
               @pick-room=${(e: CustomEvent<{ id: string }>) => this.openRoom(this.data.shapes.find((s) => s.id === e.detail.id))}
               .selected=${this.tab === "devices" ? this.chosen : null} .line=${this.tool === "scale" ? this.line : null}
               .marks=${this.pairs.filter((p) => p.pixel).map((p) => p.pixel!)}
-              @pick=${(e: CustomEvent<{ ieee: string | null }>) => (this.chosen = e.detail.ieee === this.chosen ? null : e.detail.ieee)}
+              @pick=${(e: CustomEvent<{ ieee: string | null }>) => { this.chosen = e.detail.ieee === this.chosen ? null : e.detail.ieee; this.picking = false; this.fromList = false; }}
               @move=${(e: CustomEvent<{ ieee: string; x: number; y: number }>) => void this.place(e.detail.ieee, floor, [e.detail.x, e.detail.y])}
               @tap=${(e: CustomEvent<{ plan: Point; pixel?: Point }>) => this.tapped(floor, device, e.detail)}
               @line=${(e: CustomEvent<{ from: Point; to: Point }>) => {
@@ -198,49 +226,124 @@ export class EditArea extends Area {
             ></zmap-plan>`
           : this.dropZone(floor)}
       </div>
-      <div class="side">${this.tool ? this.toolCard(floor) : this.tab === "devices" ? this.deviceCards(device) : this.tab === "floors" ? this.floorCard(floor, here) : html`${floor.image ? this.roomsCard(floor) : nothing}${this.roomLists()}`}</div>
+      <div class="side">${this.tool ? this.toolCard(floor) : this.tab === "devices" ? this.deviceCards(device) : this.tab === "floors" ? this.floorCard(floor, here) : floor.image ? this.roomsCard(floor) : note(mdiUpload, "Upload a picture of the floor plan first.")}</div>
     </div>`;
   }
 
   // ----------------------------------------------------------------------- devices
 
   private deviceCards(device: Device | null) {
-    const find = this.text.trim().toLowerCase();
-    const left = this.devices.filter((d) => !d.position && `${d.name} ${this.store.area(roomOf(d))}`.toLowerCase().includes(find));
-    const total = this.devices.filter((d) => !d.position).length;
-    const rooms = new Map<string, Device[]>();
-    for (const d of left) {
-      const room = this.store.area(roomOf(d)) || "No room";
-      rooms.set(room, [...(rooms.get(room) ?? []), d]);
-    }
-    const names = [...rooms.keys()].sort((a, b) => Number(a === "No room") - Number(b === "No room") || a.localeCompare(b));
-    const guessed = this.devices.filter((d) => d.position?.auto && d.position.floor === this.floor!.id);
+    const guessed = this.devices.filter((d) => d.position?.auto && d.position.floor === this.floor?.id);
     return html`
-      ${device?.position
-        ? group(device.name, html`
-            <div class="row"><span class="lb"><span class="t">Room ${help("rooms")}</span></span>${device.room_from === "home_assistant" ? html`<b>${this.store.area(device.room)}</b>` : this.roomSelect(device)}</div>
-            <p class="sm muted" style="padding:6px 0">Drag it on the plan. Near a wall it goes onto the wall${this.narrow ? "; zoom in to place it beside one" : "; hold Alt to place it freely, or move it 10 cm with the arrow keys"}.</p>
-            <div class="btns">${device.position.auto ? html`<button class="btn" @click=${() => void this.store.change("position/confirm", { ieees: [device.ieee] })}>${icon(mdiCheck, 18)}The spot is right</button>` : nothing}
-              <button class="btn bad" @click=${() => void this.takeOff(device)}>${icon(mdiMapMarkerOff, 18)}Take off the plan</button></div>`)
-        : nothing}
+      ${device && !this.inList(device) ? group(device.name, this.deviceBody(device), { sub: about(device) }) : nothing}
       ${guessed.length
-        ? group("Check the spot", html`<div class="list">${guessed.map((d) => html`<button class="item" aria-current=${d.ieee === this.chosen}
-              @click=${() => { this.chosen = d.ieee === this.chosen ? null : d.ieee; this.plan?.show(d.ieee); }}>
-              <span class="im"><span class="in">${d.name}</span><span class="is">${this.store.area(roomOf(d))}</span></span></button>`)}</div>`, {
+        ? group("Check the spot", html`<div class="list">${guessed.map((d) => html`<button class="item" aria-current=${d.ieee === this.chosen} @click=${() => this.choose(d)}>
+              ${this.mark(d)}<span class="im"><span class="in">${d.name}</span><span class="is">${this.store.area(roomOf(d))}</span></span></button>`)}</div>`, {
             help: "autoPlace",
             sub: "Put into their room by themselves. Drag them to where they really are.",
             actions: html`<button class="btn" @click=${() => void this.store.change("position/confirm", { ieees: guessed.map((d) => d.ieee) })}>${icon(mdiCheck, 18)}All are right</button>`,
           })
         : nothing}
-      ${total
-        ? group("Not on the plan yet", html`
-            ${total > 8 ? html`<input class="txt" style="width:100%" type="search" placeholder="Search" aria-label="Search devices" .value=${this.text} @input=${(e: Event) => (this.text = (e.target as HTMLInputElement).value)} />` : nothing}
-            <div class="list">${names.map((room) => html`<h4>${room}</h4>${rooms.get(room)!.map((d) => html`<button class="item" aria-current=${d.ieee === this.chosen}
-              @click=${() => (this.chosen = d.ieee === this.chosen ? null : d.ieee)} @pointerdown=${(e: PointerEvent) => this.pull(e, d)}>
-              <span class="im"><span class="in">${d.name}</span><span class="is">${[d.type === "EndDevice" ? "Battery device" : d.type, d.model].filter(Boolean).join(", ")}</span></span></button>`)}`)}
-              ${left.length ? nothing : html`<div class="empty">Nothing found</div>`}</div>`,
-            { sub: this.narrow ? "Tap a device, then its spot on the plan" : "Drag a device onto the plan, or tap it and then its spot", actions: html`<span class="chip">${total}</span>` })
-        : group("Not on the plan yet", note(mdiCheck, "Every device is on a plan."))}`;
+      ${this.deviceList()}`;
+  }
+
+  /** The icon of a device in a list. */
+  private mark(device: Device) {
+    return html`<span class="mark">${icon(iconOf(device)?.[1] ?? mdiCircleSmall, 20)}</span>`;
+  }
+
+  private areaOf(device: Device): string {
+    return this.store.area(device.room) || NO_AREA;
+  }
+
+  private found(device: Device): boolean {
+    return `${device.name} ${this.areaOf(device)}`.toLowerCase().includes(this.text.trim().toLowerCase());
+  }
+
+  /** Chosen in the list and still to be seen there: then it opens in its place. */
+  private inList(device: Device): boolean {
+    return this.fromList && !(this.only && device.position) && (this.text.trim() ? this.found(device) : this.openAreas.has(this.areaOf(device)));
+  }
+
+  /** The chosen device: its room, its icon and its place. */
+  private deviceBody(device: Device) {
+    const shown = iconOf(device);
+    const guess = device.room ? null : device.suggested;
+    return html`
+      ${device.type === "Coordinator" ? nothing : html`
+        <div class="row"><span class="lb"><span class="t">Room ${help("rooms")}</span>${guess ? html`<span class="s">${guess.source === "name" ? "A guess from its name" : "A guess from its place on the plan"}</span>` : nothing}</span><span class="ct">${
+          device.room_from === "home_assistant"
+            ? html`<b>${this.store.area(device.room)}</b>`
+            : html`${this.roomSelect(device)}${guess ? html`<button class="btn" aria-label=${`Use this room for ${device.name}`} @click=${() => void this.store.change("rooms/set", { rooms: { [device.ieee]: guess.area_id } })}>${icon(mdiCheck, 18)}</button>` : nothing}`
+        }</span></div>
+        <div class="row"><span class="lb"><span class="t">Icon ${help("icons")}</span></span><span class="ct"><button class="btn" aria-label=${`Icon: ${shown?.[0] ?? "none"}. Change it`} aria-expanded=${this.picking} @click=${() => (this.picking = !this.picking)}>
+          ${icon(shown?.[1] ?? mdiCircleSmall, 18)}${shown?.[0] ?? "None"}</button></span></div>
+        ${this.picking ? this.iconPicker(device) : nothing}`}
+      ${this.data.floors.length ? html`<p class="sm muted" style="padding:6px 0">${
+        !device.position
+          ? this.narrow ? "Tap its spot on the plan." : "Drag it from the list onto the plan, or click its spot."
+          : `Drag it on the plan. Near a wall it goes onto the wall${this.narrow ? "; zoom in to place it beside one" : "; hold Alt to place it freely, or move it 10 cm with the arrow keys"}.`
+      }</p>` : nothing}
+      ${device.position
+        ? html`<div class="btns">${device.position.auto ? html`<button class="btn" @click=${() => void this.store.change("position/confirm", { ieees: [device.ieee] })}>${icon(mdiCheck, 18)}The spot is right</button>` : nothing}
+            <button class="btn bad" @click=${() => void this.takeOff(device)}>${icon(mdiMapMarkerOff, 18)}Take off the plan</button></div>`
+        : nothing}`;
+  }
+
+  private iconPicker(device: Device) {
+    const set = (kind: string | null): void => {
+      this.picking = false;
+      void this.store.change("icons/set", { icons: { [device.ieee]: kind } });
+    };
+    const now = device.icon ?? device.kind;
+    return html`<div class="icons" role="group" aria-label="Icons">${Object.entries(ICONS).map(([kind, [name, path]]) => html`<button class="ico" title=${name} aria-label=${name} aria-pressed=${kind === now} @click=${() => set(kind === device.kind ? null : kind)}>${icon(path, 22)}</button>`)}</div>
+      ${device.icon ? html`<div class="btns"><button class="btn" @click=${() => set(null)}>${icon(mdiUndo, 18)}Automatic${device.kind && ICONS[device.kind] ? `: ${ICONS[device.kind][0]}` : ""}</button></div>` : nothing}`;
+  }
+
+  /** Every device, by the area it is in. An area opens with a tap; a search opens all that fit. */
+  private deviceList() {
+    const all = this.devices.filter((d) => d.type !== "Coordinator" || !d.position); // it has no area
+    const find = this.text.trim().toLowerCase();
+    const open = all.filter((d) => !d.position);
+    const only = this.only && open.length > 0 && this.data.floors.length > 0;
+    const areas = new Map<string, Device[]>();
+    for (const d of only ? open : all) {
+      const area = this.areaOf(d);
+      if (!this.found(d)) continue;
+      areas.set(area, [...(areas.get(area) ?? []), d]);
+    }
+    const names = [...areas.keys()].sort((a, b) => Number(b === NO_AREA) - Number(a === NO_AREA) || a.localeCompare(b));
+    const floors = this.data.floors;
+    const where = (d: Device): string =>
+      [!d.position ? "Not on the plan yet" : floors.length > 1 ? floors.find((f) => f.id === d.position!.floor)?.name : "", about(d)].filter(Boolean).join(", ");
+    return group("Devices", html`
+      <div class="find"><input class="txt" type="search" placeholder="Search" aria-label="Search devices" .value=${this.text} @input=${(e: Event) => (this.text = (e.target as HTMLInputElement).value)} />
+        ${open.length && floors.length ? seg("Devices to show", [["all", "All"], ["open", `Not placed (${open.length})`]] as const, only ? "open" : "all", (value) => (this.only = value === "open")) : nothing}</div>
+      <div class="list">${names.map((name) => {
+        const devices = areas.get(name)!;
+        const shown = find !== "" || this.openAreas.has(name);
+        const waiting = devices.filter((d) => !d.position).length;
+        return html`<button class="area" aria-expanded=${shown} @click=${() => {
+            const next = new Set(this.openAreas);
+            if (!next.delete(name)) next.add(name);
+            this.openAreas = next;
+          }}>${icon(mdiChevronRight, 20)}<span class="im">${name}</span>${waiting && !only ? html`<span class="is">${waiting} not placed</span>` : nothing}<span class="chip">${devices.length}</span></button>
+          ${shown ? devices.sort((a, b) => a.name.localeCompare(b.name)).map((d) => html`<button class="item in-area" aria-current=${d.ieee === this.chosen} @click=${() => this.choose(d, true)} @pointerdown=${(e: PointerEvent) => !d.position && this.pull(e, d)}>
+            ${this.mark(d)}<span class="im"><span class="in">${d.name}</span><span class="is">${where(d)}</span></span></button>
+            ${d.ieee === this.chosen && this.inList(d) ? html`<div class="inside">${this.deviceBody(d)}</div>` : nothing}`) : nothing}`;
+      })}${names.length ? nothing : html`<div class="empty">Nothing found</div>`}</div>`,
+      { help: "rooms", sub: !floors.length ? "Add a floor to place them" : open.length ? (this.narrow ? "Tap a device, then its spot on the plan" : "Drag a device onto the plan, or click it and then its spot") : "Every device is on a plan", actions: html`<span class="chip">${all.length}</span>` });
+  }
+
+  /** Choose a device in a list, and show it on its floor. */
+  private choose(device: Device, fromList = false): void {
+    this.fromList = fromList;
+    this.chosen = device.ieee === this.chosen ? null : device.ieee;
+    this.picking = false;
+    const at = device.position?.floor;
+    if (!this.chosen || !at) return;
+    if (at !== this.floor?.id) this.store.keep({ floor: at });
+    void this.updateComplete.then(() => this.plan?.updateComplete).then(() => this.plan?.show(device.ieee));
   }
 
   private tapped(floor: Floor, device: Device | null, at: { plan: Point; pixel?: Point }): void {
@@ -591,21 +694,5 @@ export class EditArea extends Area {
       roomOf(device) ?? "",
       (area) => void this.store.change("rooms/set", { rooms: { [device.ieee]: area || null } }),
     );
-  }
-
-  /** Only devices without an area in Home Assistant need a choice here. */
-  private roomLists() {
-    const open = this.devices.filter((d) => d.room_from !== "home_assistant" && d.type !== "Coordinator");
-    if (!open.length) return nothing;
-    const line = (d: Device) => html`<div class="row under">
-      <span class="lb"><span class="wrap" style="font-weight:500">${d.name}</span><span class="s">${
-        d.room ? "Chosen here" : !d.suggested ? "No room yet" : d.suggested.source === "name" ? "A guess from its name" : "A guess from its place on the plan"
-      }</span></span>
-      <span class="ct">${this.roomSelect(d)}${d.room || !d.suggested ? nothing : html`<button class="btn" aria-label=${`Use this room for ${d.name}`} @click=${() => void this.store.change("rooms/set", { rooms: { [d.ieee]: d.suggested!.area_id } })}>${icon(mdiCheck, 18)}</button>`}</span></div>`;
-    return group("Devices without an area", html`${[...open].sort((a, b) => Number(!!a.room) - Number(!!b.room) || a.name.localeCompare(b.name)).map(line)}`, {
-      help: "rooms",
-      sub: "All others have the room of their area in Home Assistant",
-      actions: html`<span class="chip">${open.length}</span>`,
-    });
   }
 }

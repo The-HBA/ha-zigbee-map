@@ -21,6 +21,7 @@ from .compare import compare
 from .const import DOMAIN, SIGNAL_CHANGED, TRIGGER_MANUAL
 from .db import NotFound
 from .hub import Hub
+from .kinds import KINDS
 from .scanner import ScanRefused
 from .shapes import MAX_NODES
 from .transfer import BadImport
@@ -333,6 +334,12 @@ async def _rooms_set(_hass: HomeAssistant, _connection: Any, msg: dict[str, Any]
         raise NotFound("this area does not exist in Home Assistant")
     await hub.async_write(hub.db.set_rooms, msg["rooms"])
     hub.place_soon()
+
+
+@_command("icons/set", {vol.Required("icons"): {_ieee: vol.Any(None, vol.In(KINDS))}}, change=True)
+async def _icons_set(_hass: HomeAssistant, _connection: Any, msg: dict[str, Any], hub: Hub) -> None:
+    """Choose the icon of devices on this page; None goes back to the automatic one."""
+    await hub.async_write(hub.db.set_icons, msg["icons"])
 
 
 @_command("import/undo", change=True)

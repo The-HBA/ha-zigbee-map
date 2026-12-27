@@ -54,7 +54,11 @@ export const HELP = {
   },
   rooms: {
     title: "Rooms",
-    text: "A device's room is its area in Home Assistant; change it there. For a device without an area you can choose a room here. That only groups devices on this page and changes nothing in Home Assistant or Zigbee2MQTT.",
+    text: "A device's room is its area in Home Assistant; change it there. For a device without an area you can choose a room here, under Devices. That only groups devices on this page and changes nothing in Home Assistant or Zigbee2MQTT.",
+  },
+  icons: {
+    title: "Icons",
+    text: "The icon comes from what Zigbee2MQTT says the device can do, the same list its entities in Home Assistant come from. Choose another one if it does not fit, for example what is behind a smart plug. That changes only this page.",
   },
   schedule: {
     title: "Automatic scans",

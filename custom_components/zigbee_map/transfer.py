@@ -76,6 +76,7 @@ def _unpack(source: Path, work: Path) -> dict[str, Any]:
             latest = db.latest_scan()
             db.positions()
             db.rooms()
+            db.icons()
         finally:
             db.close()
         if latest is not None and not isinstance(latest["scan"].get("nodes"), dict):
