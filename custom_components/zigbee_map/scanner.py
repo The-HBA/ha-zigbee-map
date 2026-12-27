@@ -59,7 +59,11 @@ class Scanner:
         #: From bridge/devices: ieee to name, type, model, vendor, disabled.
         self.devices: dict[str, dict[str, Any]] = {}
         self._by_name: dict[str, str] = {}
-        self.available: dict[str, bool] = {}
+        #: By name, as in the topic: at a start these stored messages can come before the device list.
+        self._availability: dict[str, bool] = {}
+        #: Whether Zigbee2MQTT watches a device, where its settings say so for that one, and for all the others.
+        self._watched: dict[str, bool] = {}
+        self._watches_all = True
         self.last_message: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------ listening
@@ -67,6 +71,7 @@ class Scanner:
     async def async_start(self) -> None:
         for topic, handler in (
             ("bridge/state", self._on_state),
+            ("bridge/info", self._on_info),
             ("bridge/devices", self._on_devices),
             ("bridge/response/networkmap", self._on_answer),
             ("bridge/request/networkmap", self._on_request),
@@ -95,6 +100,24 @@ class Scanner:
         self._on_change()
 
     @callback
+    def _on_info(self, msg: mqtt.ReceiveMessage) -> None:
+        """Which devices are watched (Zigbee2MQTT's isAvailabilityEnabledForEntity). Nothing else of it is kept."""
+        info = _json(msg.payload)
+        config = _dict(_dict(info).get("config"))
+        if not config:
+            return
+        everywhere = _dict(config.get("device_options")).get("availability")
+        if everywhere is None:
+            everywhere = _dict(config.get("availability")).get("enabled", True)
+        self._watches_all = everywhere is not False
+        self._watched = {
+            ieee: own is not False
+            for key, options in _dict(config.get("devices")).items()
+            if (ieee := protocol.ieee_of(key)) and (own := _dict(options).get("availability")) is not None
+        }
+        self._on_change()
+
+    @callback
     def _on_devices(self, msg: mqtt.ReceiveMessage) -> None:
         devices: dict[str, dict[str, Any]] = {}
         for raw in _json(msg.payload) or []:
@@ -113,15 +136,29 @@ class Scanner:
             }
         self.devices = devices
         self._by_name = {device["name"]: ieee for ieee, device in devices.items()}
-        self.available = {i: v for i, v in self.available.items() if i in devices}
         self._on_change()
 
     @callback
     def _on_availability(self, msg: mqtt.ReceiveMessage) -> None:
         name = msg.topic.removeprefix(f"{self.base}/").removesuffix("/availability")
-        if ieee := self._by_name.get(name):
-            self.available[ieee] = _online(msg.payload)
+        if msg.payload:
+            self._availability[name] = _online(msg.payload)
+        else:  # taken away: the device was removed or renamed
+            self._availability.pop(name, None)
+        if name in self._by_name:
             self._on_change()
+
+    @property
+    def available(self) -> dict[str, bool]:
+        """Which devices Zigbee2MQTT calls online or offline, by ieee; the others it says nothing about.
+
+        The broker keeps the last word about a device that is no longer watched. That is not news.
+        """
+        return {
+            ieee: self._availability[name]
+            for name, ieee in self._by_name.items()
+            if name in self._availability and self._watched.get(ieee, self._watches_all) and not self.devices[ieee]["disabled"]
+        }
 
     @callback
     def _on_device_message(self, msg: mqtt.ReceiveMessage) -> None:
@@ -288,6 +325,10 @@ def _json(payload: Any) -> Any:
         return json.loads(payload)
     except (TypeError, ValueError):
         return None
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 def _online(payload: Any) -> bool:

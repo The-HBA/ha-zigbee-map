@@ -468,6 +468,7 @@ class Hub:
         nodes = self.latest["scan"]["nodes"] if self.latest else {}
         rows = self.latest["rows"] if self.latest else {}
         live = self.scanner.devices
+        available = self.scanner.available
         drawn = [(shape["floor"], shape["area"], shapes.outline(shape["path"])) for shape in layout["shapes"]]
 
         def on_plan(ieee: str) -> str | None:
@@ -500,7 +501,7 @@ class Hub:
                     "icon": layout["icons"].get(ieee),
                     "suggested": None if room else rooms.suggestion(name, areas, on_plan(ieee)),
                     "position": layout["positions"].get(ieee),
-                    "online": self.scanner.available.get(ieee),
+                    "online": available.get(ieee),
                     "last_seen": None if facts["type"] == protocol.COORDINATOR else seen,
                     "battery": self._battery(ha_device.id, entities) if ha_device else None,
                     "ha_device": ha_device.id if ha_device else None,

@@ -15,7 +15,7 @@ from pytest_homeassistant_custom_component.common import async_fire_mqtt_message
 
 from custom_components.zigbee_map.scanner import ScanRefused
 
-from .answers import FAR, HUB, LAMP, NODES, PLUG, answer, node
+from .answers import DEVICES, FAR, HUB, LAMP, NODES, PLUG, answer, node
 
 ANSWER = "zigbee2mqtt/bridge/response/networkmap"
 
@@ -186,6 +186,43 @@ async def test_live_state(hass: HomeAssistant, entry: Any, scan: Any) -> None:
     assert "linkquality" not in json.dumps(devices)
     assert hass.states.get("sensor.zigbee_map_offline_devices").state == "1"
     assert devices[HUB]["type"] == "Coordinator"
+
+
+async def test_offline_known_before_the_device_list(hass: HomeAssistant, entry: Any) -> None:
+    """After a restart the broker may send the stored availability first; after a rename it empties the old topic."""
+    scanner = entry.runtime_data.scanner
+    scanner.devices, scanner._by_name = {}, {}  # as at the very start
+    async_fire_mqtt_message(hass, "zigbee2mqtt/button_garden/availability", '{"state":"offline"}', retain=True)
+    async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen/availability", '{"state":"online"}', retain=True)
+    assert scanner.available == {}
+    async_fire_mqtt_message(hass, "zigbee2mqtt/bridge/devices", json.dumps(DEVICES))
+    assert scanner.available == {FAR: False, PLUG: True}
+    async_fire_mqtt_message(hass, "zigbee2mqtt/button_garden/availability", "")
+    assert scanner.available == {PLUG: True}
+
+
+async def test_old_word_about_a_device_that_is_not_watched(hass: HomeAssistant, entry: Any) -> None:
+    """The broker keeps "offline" when availability is switched off for a device, or for all of them."""
+    scanner = entry.runtime_data.scanner
+    async_fire_mqtt_message(hass, "zigbee2mqtt/button_garden/availability", '{"state":"offline"}')
+    async_fire_mqtt_message(hass, "zigbee2mqtt/plug_kitchen/availability", '{"state":"offline"}')
+    assert scanner.available == {FAR: False, PLUG: False}
+
+    def info(**config: Any) -> None:
+        async_fire_mqtt_message(hass, "zigbee2mqtt/bridge/info", json.dumps({"version": "2.14.4", "config": config}))
+
+    info(availability={"enabled": True}, devices={FAR: {"friendly_name": "button_garden", "availability": False}, PLUG: {}})
+    assert scanner.available == {PLUG: False}
+    info(availability={"enabled": False}, devices={FAR: {"availability": {"timeout": 60}}})
+    assert scanner.available == {FAR: False}
+    info(availability={"enabled": True}, device_options={"availability": False}, devices={})
+    assert scanner.available == {}
+    info(availability={"enabled": True}, devices={})
+    async_fire_mqtt_message(hass, "zigbee2mqtt/bridge/info", '["no", "settings"]')
+    assert scanner.available == {FAR: False, PLUG: False}
+    device = next(d for d in DEVICES if d["ieee_address"] == PLUG)
+    async_fire_mqtt_message(hass, "zigbee2mqtt/bridge/devices", json.dumps([{**device, "disabled": True}]))
+    assert scanner.available == {}
 
 
 async def test_a_start_of_zigbee2mqtt_is_not_a_sign_of_life(hass: HomeAssistant, entry: Any) -> None:
