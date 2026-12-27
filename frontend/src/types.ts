@@ -76,8 +76,7 @@ export interface NextRouters {
 
 export interface Suggestion {
   area_id: string;
-  source: "home_assistant" | "name" | "plan";
-  other: string | null;
+  source: "name" | "plan";
 }
 
 export interface Device {
@@ -87,6 +86,9 @@ export interface Device {
   model: string | null;
   vendor: string | null;
   room: string | null;
+  /** Its area in Home Assistant, or chosen on this page for a device without one. */
+  room_from: "home_assistant" | "page" | null;
+  /** A guess for a device without a room. */
   suggested: Suggestion | null;
   position: Position | null;
   online: boolean | null;

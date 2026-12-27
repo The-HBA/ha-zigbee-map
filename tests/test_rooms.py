@@ -150,7 +150,7 @@ async def test_a_new_device_appears_in_its_room(hass: HomeAssistant, entry: Any,
     assert view["shapes"][0]["area"] == hall.id
     await ws("position/confirm", ieees=[SENSOR])
     assert db.positions()[SENSOR]["auto"] is False
-    # Switched off: nothing moves by itself. The room confirmed on the page counts like the area.
+    # Switched off: nothing moves by itself. The room chosen on the page counts for a device without an area.
     await ws("settings/set", settings={"auto_place": False})
     await ws("rooms/set", rooms={LAMP: hall.id})
     await settle(hass)
@@ -171,7 +171,7 @@ async def test_a_new_device_appears_in_its_room(hass: HomeAssistant, entry: Any,
     # A device without an area gets the room it lies in as a suggestion.
     await ws("position/set", ieee=PLUG, floor=floor, pixel=[100, 100])
     plug = next(d for d in (await entry.runtime_data.async_overview())["devices"] if d["ieee"] == PLUG)
-    assert plug["suggested"] == {"area_id": hall.id, "source": "plan", "other": None}
+    assert plug["suggested"] == {"area_id": hall.id, "source": "plan"}
     await ws("shape/delete", shape=shape)
     assert db.shapes() == []
 

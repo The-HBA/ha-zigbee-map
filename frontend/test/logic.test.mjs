@@ -5,7 +5,7 @@ import * as L from "../src/logic.ts";
 
 const limits = { lqi_weak: 50, lqi_good: 100 };
 const link = (a, b, ab, ba) => ({ a, b, ab, ba, ra: 0, rb: 0, child: null, weak: Math.min(ab ?? 999, ba ?? 999) });
-const device = (more) => ({ ieee: "x", name: "lamp", type: "Router", model: null, vendor: null, room: null, suggested: null, position: null, online: null, last_seen: null, battery: null, ha_device: null, joined: true, scanned: true, answered: true, best: 120, links: 1, ...more });
+const device = (more) => ({ ieee: "x", name: "lamp", type: "Router", model: null, vendor: null, room: null, room_from: null, suggested: null, position: null, online: null, last_seen: null, battery: null, ha_device: null, joined: true, scanned: true, answered: true, best: 120, links: 1, ...more });
 
 test("no data is not a weak signal", () => {
   assert.equal(L.quality(null, limits), "none");
@@ -131,4 +131,34 @@ test("corners snap to corners, else into line", () => {
   assert.deepEqual(L.snapped([9.4, 5.4], targets, 1), [10, 5]);
   assert.deepEqual(L.snapped([9.7, 2], targets, 1), [10, 2]);
   assert.deepEqual(L.snapped([4, 2], targets, 1), [4, 2]);
+});
+
+/** A picture of black strokes [x, y, width, height] on white, or the other way round. */
+const picture = (w, h, strokes, dark = false) => {
+  const grey = new Uint8Array(w * h).fill(dark ? 20 : 250);
+  for (const [x, y, sw, sh] of strokes) for (let r = y; r < y + sh; r++) grey.fill(dark ? 230 : 40, r * w + x, r * w + x + sw);
+  return grey;
+};
+const HOME = [[20, 20, 360, 10], [20, 270, 360, 10], [20, 20, 10, 260], [370, 20, 10, 260], [200, 30, 6, 240], [60, 150, 60, 1]];
+
+test("the walls of a picture, without its thin lines", () => {
+  for (const dark of [false, true]) {
+    const walls = L.findWalls(picture(400, 300, HOME, dark), 400, 300);
+    const at = (way) => walls.filter((w) => w.way === way).map((w) => w.at).sort((a, b) => a - b);
+    assert.deepEqual(at("v"), [25, 203, 375]);
+    assert.deepEqual([...new Set(at("h"))], [25, 275]);
+    assert.equal(walls.find((w) => w.at === 203).half, 3);
+  }
+  assert.deepEqual(L.findWalls(new Uint8Array(100).fill(255), 10, 10), []);
+});
+
+test("corners go onto walls, devices onto their side of one", () => {
+  const walls = L.findWalls(picture(400, 300, HOME), 400, 300);
+  assert.deepEqual(L.onWalls([210, 34], walls, 8), [203, 25]);
+  assert.deepEqual(L.onWalls([210, 100], walls, 8), [203, null]);
+  assert.deepEqual(L.onWalls([100, 100], walls, 8), [null, null]);
+  assert.deepEqual(L.besideWall([211, 100], walls, 8), [206, 100]);
+  assert.deepEqual(L.besideWall([195, 100], walls, 8), [200, 100]);
+  assert.deepEqual(L.besideWall([202, 100], walls, 8), [200, 100]);
+  assert.deepEqual(L.besideWall([100, 150], walls, 8), [100, 150]);
 });

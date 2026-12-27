@@ -169,28 +169,34 @@ async def test_watching(hass: HomeAssistant, entry: Any, scan: Any, hass_ws_clie
     assert "links" not in second  # the scan did not change
 
 
-async def test_rooms_are_suggested_and_confirmed(hass: HomeAssistant, entry: Any, ws: Any, scan: Any) -> None:
+async def test_the_area_in_home_assistant_is_the_room(hass: HomeAssistant, entry: Any, ws: Any, scan: Any) -> None:
     areas = ar.async_get(hass)
     hall, kitchen = areas.async_create("Hall"), areas.async_create("Kitchen")
-    device = dr.async_get(hass).async_get_or_create(
+    registry = dr.async_get(hass)
+    device = registry.async_get_or_create(
         config_entry_id=hass.config_entries.async_entries("mqtt")[0].entry_id,
         identifiers={("mqtt", f"zigbee2mqtt_{LAMP}")},
     )
-    dr.async_get(hass).async_update_device(device.id, area_id=kitchen.id)
     await scan()
 
-    async def lamp() -> dict[str, Any]:
+    async def lamp() -> tuple[Any, ...]:
         view = await entry.runtime_data.async_overview()
-        return next(item for item in view["devices"] if item["ieee"] == LAMP)
+        return next((d["room"], d["room_from"], d["suggested"]) for d in view["devices"] if d["ieee"] == LAMP)
 
-    assert (await lamp())["suggested"] == {"area_id": kitchen.id, "source": "home_assistant", "other": hall.id}
-    assert (await lamp())["room"] is None
+    # Without an area its name (lamp_hall) is only a guess, and a room can be chosen here.
+    assert await lamp() == (None, None, {"area_id": hall.id, "source": "name"})
     await ws("rooms/set", rooms={LAMP: hall.id})
-    assert (await lamp())["room"] == hall.id
-    assert dr.async_get(hass).async_get(device.id).area_id == kitchen.id  # Home Assistant is untouched
+    assert await lamp() == (hall.id, "page", None)
+    assert registry.async_get(device.id).area_id is None  # Home Assistant is untouched
     assert (await ws("rooms/set", rooms={LAMP: "nowhere"}))["code"] == "not_found"
+    # With an area there is nothing to choose or confirm, whatever was chosen before and whatever the name says.
+    registry.async_update_device(device.id, area_id=kitchen.id)
+    assert await lamp() == (kitchen.id, "home_assistant", None)
+    # The area was deleted: the room chosen here counts again.
+    areas.async_delete(kitchen.id)
+    assert await lamp() == (hall.id, "page", None)
     await ws("rooms/set", rooms={LAMP: None})
-    assert (await lamp())["room"] is None
+    assert await lamp() == (None, None, {"area_id": hall.id, "source": "name"})
 
 
 async def test_history_and_old_scans(entry: Any, ws: Any, scan: Any) -> None:

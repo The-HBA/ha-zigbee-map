@@ -1,14 +1,14 @@
 /**
  * The floor plan with devices and links. It only draws and reports what the user does:
- * `pick` {ieee|null}, `pick-link` {a, b}, `move` {ieee, x, y}, `tap` {plan, pixel}, `line` {from, to}.
+ * `pick` {ieee|null}, `pick-link` {a, b}, `move` {ieee, x, y}, `tap` {plan, pixel?}, `line` {from, to}.
  * Drawing a room: `draft` {path, closed, node}, in metres; `pick-room` {id}.
  * Everything is drawn in screen pixels; devices are stored in metres.
  */
 import { css, html, LitElement, nothing, svg, type PropertyValues } from "lit";
 import { mdiAlertCircle, mdiFitToPageOutline, mdiMinus, mdiPlus } from "@mdi/js";
 import {
-  box, canClose, corner, divided, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
-  type Direction, type View,
+  besideWall, box, canClose, corner, divided, findWalls, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, onWalls, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
+  type Direction, type View, type Wall,
 } from "./logic";
 import { shared } from "./styles";
 import type { Device, Floor, Link, Point, RoomNode, Settings } from "./types";
@@ -25,6 +25,36 @@ export interface RoomOnPlan {
 }
 
 const CLICK_PX = 6;
+/** How near a wall must be, on the screen, for a corner or a device to go onto it. */
+const WALL_PX = 14;
+/** The picture is made this small to look for its walls: enough for them, and quick on a phone. */
+const LOOK_PX = 1600;
+
+/** The walls of the last picture. The page draws the plan anew with every tab. */
+let known: { image: string; walls: Promise<Wall[]> } | null = null;
+
+async function wallsOf(image: string): Promise<Wall[]> {
+  const picture = new Image();
+  picture.src = image;
+  await picture.decode();
+  const { naturalWidth: w, naturalHeight: h } = picture;
+  const scale = Math.min(1, LOOK_PX / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  const ink = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ink) return [];
+  ink.fillStyle = "#fff";
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.drawImage(picture, 0, 0, canvas.width, canvas.height);
+  const { data } = ink.getImageData(0, 0, canvas.width, canvas.height);
+  const grey = new Uint8Array(data.length / 4);
+  for (let i = 0; i < grey.length; i++) grey[i] = 0.3 * data[4 * i] + 0.59 * data[4 * i + 1] + 0.11 * data[4 * i + 2];
+  const real = (n: number): number => n / scale;
+  return findWalls(grey, canvas.width, canvas.height).map((wall) => ({
+    way: wall.way, at: real(wall.at), from: real(wall.from), to: real(wall.to), half: real(wall.half),
+  }));
+}
 
 export class PlanView extends LitElement {
   static override properties = {
@@ -97,6 +127,10 @@ export class PlanView extends LitElement {
   private start: { at: Point; view: View; moved: boolean; ieee: string | null; link: string | null; end: "from" | "to" | null; room: string | null; grip: { kind: string; index: number } | null; draft: RoomNode[] } | null = null;
   private watcher = new ResizeObserver(() => this.resized());
   private ink: CanvasRenderingContext2D | null = null;
+  /** In pixels of the picture. */
+  private walls: Wall[] = [];
+  /** Alt is held: nothing snaps. */
+  private free = false;
 
   static override styles = [
     shared,
@@ -207,8 +241,20 @@ export class PlanView extends LitElement {
         this.view = this.fitted;
       }
     }
+    if ((changed.has("image") || changed.has("mode")) && this.mode !== "look") void this.lookForWalls();
     this.toggleAttribute("fits", !this.view || this.view.k <= this.fitted.k * 1.01);
     this.setAttribute("mode", this.mode);
+  }
+
+  private async lookForWalls(): Promise<void> {
+    const { image } = this;
+    if (known?.image !== image) {
+      this.walls = [];
+      if (!image) return;
+      known = { image, walls: wallsOf(image).catch(() => []) }; // without walls nothing snaps to them
+    }
+    const walls = await known!.walls;
+    if (this.image === image) this.walls = walls;
   }
 
   /** Bring a device into view when it was chosen in a list. */
@@ -220,11 +266,17 @@ export class PlanView extends LitElement {
     this.view = { ...this.view, ox: this.view.ox + this.size[0] / 2 - x, oy: this.view.oy + this.size[1] / 2 - y };
   }
 
-  /** The metres under a point of the browser window, or null outside the plan (for dropping). */
-  planAt(clientX: number, clientY: number): Point | null {
+  /** Where a device goes that is dropped on a point of the browser window, or null outside the plan. */
+  dropAt(clientX: number, clientY: number, free: boolean): Point | null {
     const box = this.getBoundingClientRect();
     if (clientX < box.left || clientX > box.right || clientY < box.top || clientY > box.bottom) return null;
-    return this.metres([clientX - box.left, clientY - box.top]);
+    const at = this.metres([clientX - box.left, clientY - box.top]);
+    return free ? at : this.toWall(at);
+  }
+
+  /** A device near a wall goes onto it: switches and sockets are there. */
+  private toWall(p: Point): Point {
+    return toPlan(this.floor, besideWall(toImage(this.floor, p), this.walls, WALL_PX / this.view!.k / this.floor.scale));
   }
 
   private screen([x, y]: Point): Point {
@@ -254,6 +306,7 @@ export class PlanView extends LitElement {
   private down = (e: PointerEvent): void => {
     if (!this.view || (e.pointerType === "mouse" && e.button !== 0)) return;
     const at = this.at(e);
+    this.free = e.altKey;
     this.pointers.set(e.pointerId, at);
     if (this.pointers.size > 1) {
       if (this.start && this.drawing) this.draft = this.start.draft;
@@ -319,12 +372,20 @@ export class PlanView extends LitElement {
     return found;
   }
 
-  /** A corner goes onto other corners nearby, or into line with them. */
+  /** A corner goes onto the walls of the picture, onto other corners nearby, or into line with them. */
   private snap(at: Point, own: RoomNode[], from?: Point): Point {
     const p = this.metres(at);
-    const by = 11 / this.view!.k;
+    if (this.free) return p;
+    const { floor } = this;
+    const [x, y] = onWalls(toImage(floor, p), this.walls, WALL_PX / this.view!.k / floor.scale);
     const targets = [...own, ...this.rooms.flatMap((room) => room.path)].map((n) => n.p);
-    const result = snapped(p, targets, by);
+    // Rooms on both sides of a wall share their corners exactly, not to the nearest pixel.
+    if (x !== null && y !== null) return snapped(toPlan(floor, [x, y]), targets, 0.03);
+    let result = snapped(p, targets, 11 / this.view!.k);
+    if ((x !== null || y !== null) && !targets.some((t) => t[0] === result[0] && t[1] === result[1])) {
+      const pixel = toImage(floor, result);
+      result = toPlan(floor, [x ?? pixel[0], y ?? pixel[1]]);
+    }
     return from && result[0] === p[0] && result[1] === p[1] ? straightened(from, result) : result;
   }
 
@@ -336,7 +397,7 @@ export class PlanView extends LitElement {
   }
 
   /** A finger moves while a room is drawn or changed. Returns false when the plan itself should move. */
-  private draw(at: Point, start: NonNullable<PlanView["start"]>, free: boolean): boolean {
+  private draw(at: Point, start: NonNullable<PlanView["start"]>): boolean {
     const { grip, draft } = start;
     if (this.mode === "rect") {
       this.draft = box(this.snap(start.at, []), this.snap(at, []));
@@ -363,7 +424,7 @@ export class PlanView extends LitElement {
         const old = n[other];
         // Both handles stay in one line, so the curve stays smooth; with Alt only this one moves.
         const [dx, dy] = [n.p[0] - hand[0], n.p[1] - hand[1]];
-        const f = old && !free ? Math.hypot(old[0] - n.p[0], old[1] - n.p[1]) / (Math.hypot(dx, dy) || 1) : 0;
+        const f = old && !this.free ? Math.hypot(old[0] - n.p[0], old[1] - n.p[1]) / (Math.hypot(dx, dy) || 1) : 0;
         return { ...n, [kind]: hand, [other]: f ? [n.p[0] + dx * f, n.p[1] + dy * f] : old };
       });
     } else {
@@ -405,6 +466,7 @@ export class PlanView extends LitElement {
 
   private move = (e: PointerEvent): void => {
     if (!this.view) return;
+    this.free = e.altKey;
     if (!this.pointers.has(e.pointerId)) {
       if (this.mode === "pen" && e.pointerType === "mouse" && this.draft.length) this.cursor = this.snap(this.at(e), this.draft, this.draft[this.draft.length - 1].p);
       return;
@@ -427,12 +489,13 @@ export class PlanView extends LitElement {
     if (!start.moved && Math.hypot(at[0] - start.at[0], at[1] - start.at[1]) < CLICK_PX) return;
     if (!start.moved) this.capture(e);
     start.moved = true;
-    if (this.drawing && this.draw(at, start, e.altKey)) return;
+    if (this.drawing && this.draw(at, start)) return;
     if (this.mode === "place" && start.ieee) {
       const device = this.devices.find((d) => d.ieee === start.ieee);
       if (!device?.position) return;
       const [sx, sy] = this.screen([device.position.x, device.position.y]);
-      const [x, y] = this.metres([sx + at[0] - start.at[0], sy + at[1] - start.at[1]]);
+      const to = this.metres([sx + at[0] - start.at[0], sy + at[1] - start.at[1]]);
+      const [x, y] = this.free ? to : this.toWall(to);
       this.drag = { ieee: start.ieee, x, y };
     } else if (this.mode === "line") {
       const pixel = (p: Point): Point => toImage(this.floor, this.metres(p));
@@ -471,7 +534,7 @@ export class PlanView extends LitElement {
     const plan = this.metres(start.at);
     if (this.mode === "tap") fire(this, "tap", { plan, pixel: toImage(this.floor, plan) });
     else if (start.ieee) fire(this, "pick", { ieee: start.ieee });
-    else if (this.mode === "place") fire(this, "tap", { plan, pixel: toImage(this.floor, plan) });
+    else if (this.mode === "place") fire(this, "tap", { plan: this.free ? plan : this.toWall(plan) });
     else if (start.link) fire(this, "pick-link", { key: start.link });
     else if (start.room) fire(this, "pick-room", { id: start.room });
     else fire(this, "pick", { ieee: null });

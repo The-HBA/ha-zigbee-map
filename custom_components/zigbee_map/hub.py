@@ -294,7 +294,9 @@ class Hub:
             self.place_soon()
 
     @callback
-    def _on_registry(self, _event: Event[Any]) -> None:
+    def _on_registry(self, event: Event[Any]) -> None:
+        if "area_id" in event.data.get("changes", {}):
+            self.changed()
         self.place_soon()
 
     @callback
@@ -316,15 +318,21 @@ class Hub:
         if moved:
             self.changed()
 
+    @staticmethod
+    def _room(ha_device: dr.DeviceEntry | None, chosen: str | None, areas: dict[str, str]) -> tuple[str | None, str | None]:
+        """A device's room and who says so: its area in Home Assistant, else the room chosen on the page."""
+        if ha_device and ha_device.area_id in areas:
+            return ha_device.area_id, "home_assistant"
+        return (chosen, "page") if chosen in areas else (None, None)
+
     async def _async_put_into_rooms(self) -> int:
         ha_devices, areas = self._ha_devices(), self.areas()
         chosen = await self.hass.async_add_executor_job(self.db.rooms)
         wanted = {
-            # The room confirmed here, else the area in Home Assistant. A name alone is only a guess.
+            # A name alone is only a guess.
             ieee: room
             for ieee, device in self.scanner.devices.items()
-            if not device["disabled"]
-            and (room := chosen.get(ieee) or (ha_devices[ieee].area_id if ieee in ha_devices else None)) in areas
+            if not device["disabled"] and (room := self._room(ha_devices.get(ieee), chosen.get(ieee), areas)[0])
         }
         if not wanted or self._stopped:
             return 0
@@ -476,8 +484,7 @@ class Hub:
             ha_device = ha_devices.get(ieee)
             facts = now or node or {"name": ieee, "type": protocol.END_DEVICE, "model": None, "vendor": None}
             name = facts["name"]
-            ha_area = ha_device.area_id if ha_device else None
-            room = layout["rooms"].get(ieee)
+            room, room_from = self._room(ha_device, layout["rooms"].get(ieee), areas)
             seen = self._last_seen(ieee, node)
             result.append(
                 {
@@ -486,9 +493,9 @@ class Hub:
                     "type": facts["type"],
                     "model": facts["model"],
                     "vendor": facts["vendor"],
-                    # The room the user confirmed, and what we would suggest.
-                    "room": room if room in areas else None,
-                    "suggested": rooms.suggestion(name, ha_area, areas, on_plan(ieee)),
+                    "room": room,
+                    "room_from": room_from,
+                    "suggested": None if room else rooms.suggestion(name, areas, on_plan(ieee)),
                     "position": layout["positions"].get(ieee),
                     "online": self.scanner.available.get(ieee),
                     "last_seen": None if facts["type"] == protocol.COORDINATOR else seen,

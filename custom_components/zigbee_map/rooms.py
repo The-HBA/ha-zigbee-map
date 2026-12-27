@@ -1,10 +1,9 @@
-"""Which room a device is probably in (pure). Only ever a suggestion: the user confirms it."""
+"""Which room a device without an area is probably in (pure). Only ever a suggestion: the user chooses."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 import re
-from typing import Any
 
 
 def _words(text: str) -> list[str]:
@@ -28,14 +27,10 @@ def room_from_name(name: str, areas: Mapping[str, str]) -> str | None:
     return best[1] if best else None
 
 
-def suggestion(name: str, ha_area: str | None, areas: Mapping[str, str], on_plan: str | None = None) -> dict[str, Any] | None:
-    """The room to suggest, where it comes from, and the other one when the two disagree."""
-    by_name = room_from_name(name, areas)
-    if ha_area in areas:
-        other = by_name if by_name and by_name != ha_area else None
-        return {"area_id": ha_area, "source": "home_assistant", "other": other}
-    if by_name:
-        return {"area_id": by_name, "source": "name", "other": None}
+def suggestion(name: str, areas: Mapping[str, str], on_plan: str | None = None) -> dict[str, str] | None:
+    """The room to suggest for a device without an area in Home Assistant, and where it comes from."""
+    if by_name := room_from_name(name, areas):
+        return {"area_id": by_name, "source": "name"}
     if on_plan in areas:
-        return {"area_id": on_plan, "source": "plan", "other": None}
+        return {"area_id": on_plan, "source": "plan"}
     return None

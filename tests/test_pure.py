@@ -196,10 +196,9 @@ def test_the_room_in_a_name() -> None:
     assert rooms.room_from_name("Bathroom fan", areas) == "a1"
     assert rooms.room_from_name("lamp_hallway", areas) is None
     assert rooms.room_from_name("لمبة صالة", areas) == "a4"
-    # Home Assistant's area comes first, and a different room in the name is mentioned.
-    assert rooms.suggestion("lamp_hall", "a1", areas) == {"area_id": "a1", "source": "home_assistant", "other": "a3"}
-    assert rooms.suggestion("lamp_hall", None, areas) == {"area_id": "a3", "source": "name", "other": None}
-    assert rooms.suggestion("lamp", None, areas) is None
+    assert rooms.suggestion("lamp_hall", areas, "a1") == {"area_id": "a3", "source": "name"}
+    assert rooms.suggestion("lamp", areas, "a1") == {"area_id": "a1", "source": "plan"}
+    assert rooms.suggestion("lamp", areas) is None
 
 
 # ---------------------------------------------------------------------- comparing

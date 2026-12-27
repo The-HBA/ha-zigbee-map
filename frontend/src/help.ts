@@ -38,11 +38,11 @@ export const HELP = {
   },
   drawRooms: {
     title: "Rooms on the plan",
-    text: "Draw where each Home Assistant area lies. Rectangle: drag from one corner to the opposite one. Pen: tap corner after corner, or hold and drag for a curve, then tap the first corner again. A room can have more than one shape.",
+    text: "Draw where each Home Assistant area lies. Rectangle: drag from one corner to the opposite one. Pen: tap corner after corner, or hold and drag for a curve, then tap the first corner again. Corners snap to the walls of the picture; hold Alt to place one freely.",
   },
   autoPlace: {
     title: "Devices into their room",
-    text: "A device that is not on the plan and has a room is put into that drawn room by itself. The room is its area in Home Assistant, or the one confirmed on this page. Its exact spot is a guess, so move it to where it really is. A device you placed or took off the plan is left alone.",
+    text: "A device that is not on the plan and has a room is put into that drawn room by itself. The room is its area in Home Assistant, or the one chosen on this page. Its exact spot is a guess, so move it to where it really is. A device you placed or took off the plan is left alone.",
   },
   claims: {
     title: "More than one router",
@@ -54,7 +54,7 @@ export const HELP = {
   },
   rooms: {
     title: "Rooms",
-    text: "A suggestion comes from the device's area in Home Assistant, from its name, or from the drawn room it lies in. Confirming it only groups devices here. Nothing changes in Home Assistant or Zigbee2MQTT.",
+    text: "A device's room is its area in Home Assistant; change it there. For a device without an area you can choose a room here. That only groups devices on this page and changes nothing in Home Assistant or Zigbee2MQTT.",
   },
   schedule: {
     title: "Automatic scans",

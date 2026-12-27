@@ -201,6 +201,118 @@ export function snapped([x, y]: Point, targets: Point[], reach: number): Point {
   return [line(x, targets.map((t) => t[0])), line(y, targets.map((t) => t[1]))];
 }
 
+// ------------------------------------------------------------------------- walls in the picture
+
+/** A straight wall in the picture, in its pixels: v upright, h level; its middle, its ends and half its thickness. */
+export interface Wall {
+  way: "h" | "v";
+  at: number;
+  from: number;
+  to: number;
+  half: number;
+}
+
+/** The brightness that best parts the lines of a plan from its paper (Otsu). */
+function threshold(grey: Uint8Array): number {
+  const count = new Array<number>(256).fill(0);
+  for (const g of grey) count[g]++;
+  const total = count.reduce((sum, n, g) => sum + n * g, 0);
+  let [best, found, dark, darkSum] = [-1, 127, 0, 0];
+  for (let g = 0; g < 255; g++) {
+    dark += count[g];
+    darkSum += g * count[g];
+    const light = grey.length - dark;
+    if (!dark || !light) continue;
+    const apart = dark * light * (darkSum / dark - (total - darkSum) / light) ** 2;
+    if (apart > best) [best, found] = [apart, g];
+  }
+  return found;
+}
+
+/** The straight walls of a plan: long level and upright strokes. Thin lines beside thick walls (doors, furniture) do not count. */
+export function findWalls(grey: Uint8Array, width: number, height: number): Wall[] {
+  const limit = threshold(grey);
+  let ink = 0;
+  for (const g of grey) if (g <= limit) ink++;
+  const light = ink * 2 > grey.length; // a dark plan with light lines
+  const isInk = (x: number, y: number): boolean => grey[y * width + x] <= limit !== light;
+  const long = Math.max(8, Math.max(width, height) * 0.02);
+  const thick = Math.max(width, height) * 0.04;
+  const walls: Wall[] = [];
+  const look = (way: "h" | "v", lines: number, length: number, on: (line: number, k: number) => boolean): void => {
+    let open: { first: number; from: number; to: number }[] = [];
+    const close = (stroke: { first: number; from: number; to: number }, last: number): void => {
+      const half = (last - stroke.first + 1) / 2;
+      if (half * 2 <= thick) walls.push({ way, at: stroke.first + half, from: stroke.from, to: stroke.to, half });
+    };
+    for (let line = 0; line <= lines; line++) {
+      const runs: [number, number][] = [];
+      if (line < lines)
+        for (let k = 0, start = -1; k <= length; k++) {
+          const now = k < length && on(line, k);
+          if (now && start < 0) start = k;
+          else if (!now && start >= 0) {
+            if (k - start >= long) runs.push([start, k]);
+            start = -1;
+          }
+        }
+      const next: typeof open = [];
+      for (const stroke of open) {
+        // One end may run on a little further line by line: there a curve begins.
+        const same = runs.findIndex(([from, to]) => {
+          const [a, b] = [Math.abs(from - stroke.from), Math.abs(to - stroke.to)];
+          return Math.min(a, b) < 3 && Math.max(a, b) < Math.max(3, (stroke.to - stroke.from) / 4);
+        });
+        if (same < 0) close(stroke, line - 1);
+        else {
+          const [[from, to]] = runs.splice(same, 1);
+          next.push({ first: stroke.first, from: Math.max(from, stroke.from), to: Math.min(to, stroke.to) });
+        }
+      }
+      open = [...next, ...runs.map(([from, to]) => ({ first: line, from, to }))];
+    }
+  };
+  look("h", height, width, (y, x) => isInk(x, y));
+  look("v", width, height, (x, y) => isInk(x, y));
+  // Half of all the ink is in walls at least this thick.
+  const inkOf = (w: Wall): number => (w.to - w.from) * w.half;
+  let left = walls.reduce((sum, w) => sum + inkOf(w), 0) / 2;
+  let usual = 0;
+  for (const w of [...walls].sort((a, b) => b.half - a.half)) {
+    usual = w.half;
+    if ((left -= inkOf(w)) <= 0) break;
+  }
+  return walls.filter((w) => w.half >= usual * 0.35);
+}
+
+/** The nearest wall of one direction. Its ends reach a little further: doors stand beside corners. */
+function nearestWall([x, y]: Point, walls: Wall[], reach: number, way: "h" | "v" | "", beyond: number): Wall | null {
+  let found: Wall | null = null;
+  let best = reach;
+  for (const w of walls) {
+    if (way && w.way !== way) continue;
+    const [across, along] = w.way === "v" ? [x, y] : [y, x];
+    if (along < w.from - beyond || along > w.to + beyond) continue;
+    const away = Math.max(0, Math.abs(across - w.at) - w.half) + Math.abs(across - w.at) / 1000;
+    if (away < best) [best, found] = [away, w];
+  }
+  return found;
+}
+
+/** Where a corner of a room snaps to: the middle of an upright and of a level wall, null without one nearby. */
+export const onWalls = (p: Point, walls: Wall[], reach: number): [number | null, number | null] => [
+  nearestWall(p, walls, reach, "v", 2 * reach)?.at ?? null,
+  nearestWall(p, walls, reach, "h", 2 * reach)?.at ?? null,
+];
+
+/** A device near a wall goes onto the side of the wall it is on. */
+export function besideWall(p: Point, walls: Wall[], reach: number): Point {
+  const wall = nearestWall(p, walls, reach, "", 0);
+  if (!wall) return p;
+  const side = (value: number): number => wall.at + (value < wall.at ? -wall.half : wall.half);
+  return wall.way === "v" ? [side(p[0]), p[1]] : [p[0], side(p[1])];
+}
+
 // ------------------------------------------------------------------------- metres and pixels
 
 export type Placement = Pick<Floor, "scale" | "angle" | "tx" | "ty">;

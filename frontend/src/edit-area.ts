@@ -1,4 +1,4 @@
-/** Edit plan: put devices on it; floors with their pictures and scale; rooms, drawn on it and confirmed per device. */
+/** Edit plan: put devices on it; floors with their pictures and scale; rooms, drawn on it. */
 import { css, html, nothing } from "lit";
 import {
   mdiArrowLeft, mdiArrowRight, mdiCheck, mdiDeleteOutline, mdiMapMarkerOff, mdiPencilOutline, mdiPlus, mdiRuler, mdiUndo,
@@ -37,6 +37,7 @@ export class EditArea extends Area {
     busy: { state: true },
     ghost: { state: true },
     drawing: { state: true },
+    back: { state: true },
   };
   tab: Tab = (place.tab as Tab) || "devices";
   chosen: string | null = null;
@@ -48,6 +49,11 @@ export class EditArea extends Area {
   busy = false;
   ghost: { name: string; x: number; y: number } | null = null;
   drawing: Drawing | null = null;
+  /** Takes the last change of the plan back. */
+  back: (() => Promise<unknown>) | null = null;
+  /** Counts what makes Undo pointless, so a late answer does not bring it back. */
+  private turn = 0;
+  private moved = { ieee: "", at: 0 };
 
   static override styles = [
     shared,
@@ -62,6 +68,7 @@ export class EditArea extends Area {
       .floors { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
       .side { max-height: calc(100dvh - 250px); overflow-y: auto; scrollbar-width: thin; min-width: 0; }
       :host([narrow]) .side { max-height: none; overflow: visible; }
+      .undo { margin-left: auto; }
       .list h4 { font-size: 12px; font-weight: 500; color: var(--t2); margin: 10px 0 2px; }
       .item { touch-action: pan-y; }
       .ghost { position: fixed; z-index: 90; pointer-events: none; transform: translate(-50%, -50%); padding: 6px 12px; border-radius: 16px; background: var(--primary-color); color: var(--text-primary-color, #fff); font-size: 12px; font-weight: 500; white-space: nowrap; }
@@ -129,6 +136,8 @@ export class EditArea extends Area {
   }
 
   private stopTool(): void {
+    this.back = null;
+    this.turn++;
     if (this.plan) this.plan.draft = [];
     this.drawing = null;
     this.tool = "";
@@ -164,6 +173,7 @@ export class EditArea extends Area {
         <div class="floors">
           <span class="seg" role="group" aria-label="Floor">${floors.map((f) => html`<button aria-pressed=${f.id === floor.id} @click=${() => { this.stopTool(); this.store.keep({ floor: f.id }); }}>${f.name}</button>`)}</span>
           <button class="btn" @click=${() => void this.addFloor()}>${icon(mdiPlus, 18)}Add a floor</button>
+          ${this.back && !this.tool ? html`<button class="btn undo" @click=${() => { const { back } = this; this.back = null; this.moved.ieee = ""; void back?.(); }}>${icon(mdiUndo, 18)}Undo</button>` : nothing}
         </div>
         ${floor.image
           ? html`<zmap-plan style=${this.planStyle(floor, 78)}
@@ -180,7 +190,7 @@ export class EditArea extends Area {
               .marks=${this.pairs.filter((p) => p.pixel).map((p) => p.pixel!)}
               @pick=${(e: CustomEvent<{ ieee: string | null }>) => (this.chosen = e.detail.ieee === this.chosen ? null : e.detail.ieee)}
               @move=${(e: CustomEvent<{ ieee: string; x: number; y: number }>) => void this.place(e.detail.ieee, floor, [e.detail.x, e.detail.y])}
-              @tap=${(e: CustomEvent<{ plan: Point; pixel: Point }>) => this.tapped(floor, device, e.detail)}
+              @tap=${(e: CustomEvent<{ plan: Point; pixel?: Point }>) => this.tapped(floor, device, e.detail)}
               @line=${(e: CustomEvent<{ from: Point; to: Point }>) => {
                 this.line = { from: e.detail.from, to: e.detail.to };
                 void this.updateComplete.then(() => !this.narrow && (this.renderRoot.querySelector("#length") as HTMLInputElement | null)?.focus());
@@ -208,8 +218,8 @@ export class EditArea extends Area {
     return html`
       ${device?.position
         ? group(device.name, html`
-            <div class="row"><span class="lb"><span class="t">Room ${help("rooms")}</span></span>${this.roomSelect(device)}</div>
-            <p class="sm muted" style="padding:6px 0">Drag it on the plan${this.narrow ? "" : ", or move it 10 cm with the arrow keys"}.</p>
+            <div class="row"><span class="lb"><span class="t">Room ${help("rooms")}</span></span>${device.room_from === "home_assistant" ? html`<b>${this.store.area(device.room)}</b>` : this.roomSelect(device)}</div>
+            <p class="sm muted" style="padding:6px 0">Drag it on the plan. Near a wall it goes onto the wall${this.narrow ? "; zoom in to place it beside one" : "; hold Alt to place it freely, or move it 10 cm with the arrow keys"}.</p>
             <div class="btns">${device.position.auto ? html`<button class="btn" @click=${() => void this.store.change("position/confirm", { ieees: [device.ieee] })}>${icon(mdiCheck, 18)}The spot is right</button>` : nothing}
               <button class="btn bad" @click=${() => void this.takeOff(device)}>${icon(mdiMapMarkerOff, 18)}Take off the plan</button></div>`)
         : nothing}
@@ -233,10 +243,10 @@ export class EditArea extends Area {
         : group("Not on the plan yet", note(mdiCheck, "Every device is on a plan."))}`;
   }
 
-  private tapped(floor: Floor, device: Device | null, at: { plan: Point; pixel: Point }): void {
+  private tapped(floor: Floor, device: Device | null, at: { plan: Point; pixel?: Point }): void {
     if (this.tool === "lineup") {
       const next = this.pairs.findIndex((p) => !p.pixel);
-      if (next >= 0) this.pairs = this.pairs.map((p, i) => (i === next ? { ...p, pixel: at.pixel } : p));
+      if (next >= 0) this.pairs = this.pairs.map((p, i) => (i === next ? { ...p, pixel: at.pixel ?? null } : p));
     } else if (device && !device.position) {
       void this.place(device.ieee, floor, at.plan);
     } else {
@@ -249,6 +259,7 @@ export class EditArea extends Area {
     if (!device) return;
     const before = device.position;
     const back = this.spot(ieee, before);
+    const { turn } = this;
     device.position = { floor: floor.id, x, y }; // shown at once; the answer follows
     const plan = this.plan;
     if (plan) plan.drag = null;
@@ -263,7 +274,10 @@ export class EditArea extends Area {
       this.requestUpdate();
       return;
     }
-    if (before && Math.hypot(before.x - x, before.y - y) > 0.15) this.undo(`${device.name} moved`, () => this.store.change("position/set", back));
+    // Arrow keys move in small steps: Undo takes them all back.
+    const goesOn = this.moved.ieee === ieee && Date.now() - this.moved.at < 2000;
+    this.moved = { ieee, at: Date.now() };
+    if (turn === this.turn && !(goesOn && this.back)) this.back = before && (() => this.store.change("position/set", back));
   }
 
   /** Where a device is, as the server takes it: a spot of the floor's picture. */
@@ -274,12 +288,8 @@ export class EditArea extends Area {
 
   private async takeOff(device: Device): Promise<void> {
     const back = this.spot(device.ieee, device.position);
-    if (await this.store.change("position/remove", { ieee: device.ieee }))
-      this.undo(`${device.name} is off the plan`, () => this.store.change("position/set", back));
-  }
-
-  private undo(message: string, back: () => Promise<unknown>): void {
-    fire(this, "hass-notification", { message, action: { text: "Undo", action: () => void back() } });
+    const { turn } = this;
+    if ((await this.store.change("position/remove", { ieee: device.ieee })) && turn === this.turn) this.back = () => this.store.change("position/set", back);
   }
 
   /** Drag from the list onto the plan (a mouse; on a phone a finger scrolls the list, so there it is tap and tap). */
@@ -298,7 +308,7 @@ export class EditArea extends Area {
       window.removeEventListener("pointercancel", up);
       const dropped = this.ghost !== null;
       this.ghost = null;
-      const at = dropped && m?.type === "pointerup" ? this.plan?.planAt(m.clientX, m.clientY) : null;
+      const at = dropped && m?.type === "pointerup" ? this.plan?.dropAt(m.clientX, m.clientY, m.altKey) : null;
       if (at && this.floor) void this.place(device.ieee, this.floor, at);
       if (!dropped || !m) return;
       // The click that belongs to this drop comes at once or not at all.
@@ -389,14 +399,11 @@ export class EditArea extends Area {
     }
   }
 
-  private roomCard(floor: Floor) {
+  private roomCard() {
     const drawing = this.drawing!;
     const { path, node, how, area, id } = drawing;
-    const elsewhere = new Set(this.data.shapes.filter((s) => s.floor !== floor.id).map((s) => s.area));
-    const here = new Set(this.data.shapes.filter((s) => s.floor === floor.id && s.id !== id).map((s) => s.area));
-    const areas = this.data.areas
-      .filter((a) => a.id === area || !elsewhere.has(a.id))
-      .sort((a, b) => Number(here.has(a.id)) - Number(here.has(b.id)) || a.name.localeCompare(b.name));
+    const drawn = new Set(this.data.shapes.filter((s) => s.id !== id).map((s) => s.area));
+    const areas = this.data.areas.filter((a) => a.id === area || !drawn.has(a.id)).sort((a, b) => a.name.localeCompare(b.name));
     const chosen = node === null ? null : path[node];
     return html`<section class="grp tool">
       <header class="gh"><span class="gt" role="heading" aria-level="3">${id ? this.store.area(area) || "Room" : "Draw a room"} ${help("drawRooms")}</span></header>
@@ -406,8 +413,8 @@ export class EditArea extends Area {
             <button class="btn" ?disabled=${!canClose(path)} @click=${() => this.closeRoom()}>Close the room</button></div>`
       : html`
           <div class="row"><span class="lb"><span class="t">Room</span></span>
-            ${select("Room", [["", "Choose"], ...areas.map((a) => [a.id, here.has(a.id) ? `${a.name} (one more shape)` : a.name] as const)], area, (next) => (this.drawing = { ...drawing, area: next }))}</div>
-          ${this.data.areas.length ? nothing : html`<p class="muted sm">Home Assistant has no areas yet. Add them in its settings, under Areas.</p>`}
+            ${select("Room", [["", "Choose"], ...areas.map((a) => [a.id, a.name] as const)], area, (next) => (this.drawing = { ...drawing, area: next }))}</div>
+          ${areas.length ? nothing : html`<p class="muted sm">${this.data.areas.length ? "Every area is drawn already. Add more" : "Home Assistant has no areas yet. Add them"} in its settings, under Areas.</p>`}
           <p class="muted sm" style="padding:6px 0">Drag a corner, or the small point in the middle of a wall to add one. Tap a corner to change it.</p>
           ${chosen ? html`<div class="btns">
               <button class="btn" @click=${() => (this.drawing = { ...drawing, path: bent(path, node!) })}>${icon(chosen.i || chosen.o ? mdiVectorSquare : mdiVectorCurve, 18)}${chosen.i || chosen.o ? "Make it a corner" : "Make it a curve"}</button>
@@ -429,10 +436,11 @@ export class EditArea extends Area {
   private async deleteRoom(shape: string): Promise<void> {
     const old = this.data.shapes.find((s) => s.id === shape);
     const floor = this.data.floors.find((f) => f.id === old?.floor);
-    if (!old || !floor || !(await this.store.change("shape/delete", { shape }))) return;
+    const { turn } = this;
+    if (!old || !floor || !(await this.store.change("shape/delete", { shape })) || turn !== this.turn) return;
     this.stopTool();
     const path = movedPath(old.path, (p) => toImage(floor, p));
-    this.undo(`${this.store.area(old.area) || "The room"} is off the plan`, () => this.store.change("shape/set", { floor: floor.id, area: old.area, path }));
+    this.back = () => this.store.change("shape/set", { floor: floor.id, area: old.area, path });
   }
 
   private dropZone(floor: Floor) {
@@ -469,8 +477,7 @@ export class EditArea extends Area {
     this.tab = "floors";
     this.stopTool();
     if (!floor.image) this.tool = "scale";
-    else if (answer.fits) toast(this, "The new picture is in place");
-    else toast(this, "The new picture has another shape. Use Line up, or set the scale again.");
+    else if (!answer.fits) toast(this, "The new picture has another shape. Use Line up, or set the scale again.");
   }
 
   private async addFloor(): Promise<void> {
@@ -510,7 +517,7 @@ export class EditArea extends Area {
   // ----------------------------------------------------------------------- scale and line up
 
   private toolCard(floor: Floor) {
-    if (this.tool === "room" && this.drawing) return this.roomCard(floor);
+    if (this.tool === "room" && this.drawing) return this.roomCard();
     return this.tool === "scale" ? this.scaleCard(floor) : this.lineupCard(floor);
   }
 
@@ -540,7 +547,6 @@ export class EditArea extends Area {
     const line = this.line!;
     if (!(await this.store.change("floor/scale", { floor: floor.id, line: [line.from, line.to], metres }))) return;
     this.stopTool();
-    toast(this, "Scale saved");
     if (this.devices.some((d) => !d.position)) this.tab = "devices";
   }
 
@@ -573,7 +579,6 @@ export class EditArea extends Area {
     });
     if (await this.store.change("floor/align", { floor: floor.id, pixels: this.pairs.map((p) => p.pixel), plan })) {
       this.stopTool();
-      toast(this, "The picture is lined up");
     }
   }
 
@@ -588,28 +593,19 @@ export class EditArea extends Area {
     );
   }
 
+  /** Only devices without an area in Home Assistant need a choice here. */
   private roomLists() {
-    const open = this.devices.filter((d) => !d.room && d.type !== "Coordinator");
-    const clear = open.filter((d) => d.suggested && !d.suggested.other);
-    const done = this.devices.filter((d) => d.room);
-    const byName = (a: Device, b: Device): number => Number(!!b.suggested?.other) - Number(!!a.suggested?.other) || a.name.localeCompare(b.name);
+    const open = this.devices.filter((d) => d.room_from !== "home_assistant" && d.type !== "Coordinator");
+    if (!open.length) return nothing;
     const line = (d: Device) => html`<div class="row under">
-      <span class="lb"><span class="wrap" style="font-weight:500">${d.name}</span><span class="s ${d.suggested?.other && !d.room ? "conflict" : ""}">${
-        d.room ? "Confirmed"
-        : !d.suggested ? "No suggestion"
-        : d.suggested.other ? `Home Assistant says ${this.store.area(d.suggested.area_id)}, the name says ${this.store.area(d.suggested.other)}`
-        : d.suggested.source === "name" ? "From its name" : d.suggested.source === "plan" ? "From its place on the plan" : "From Home Assistant"
+      <span class="lb"><span class="wrap" style="font-weight:500">${d.name}</span><span class="s">${
+        d.room ? "Chosen here" : !d.suggested ? "No room yet" : d.suggested.source === "name" ? "A guess from its name" : "A guess from its place on the plan"
       }</span></span>
-      <span class="ct">${this.roomSelect(d)}${d.room || !d.suggested ? nothing : html`<button class="btn" aria-label=${`Confirm the room of ${d.name}`} @click=${() => void this.store.change("rooms/set", { rooms: { [d.ieee]: d.suggested!.area_id } })}>${icon(mdiCheck, 18)}</button>`}</span></div>`;
-    return html`
-      ${open.length
-        ? group("To confirm", html`${[...open].sort(byName).map(line)}`, {
-            help: "rooms",
-            sub: "Where the area and the name do not agree, check it yourself",
-            actions: clear.length ? html`<button class="btn pri" @click=${() => void this.store.change("rooms/set", { rooms: Object.fromEntries(clear.map((d) => [d.ieee, d.suggested!.area_id])) })}>Confirm ${clear.length} clear ones</button>` : nothing,
-          })
-        : nothing}
-      ${done.length ? group("Confirmed", html`${[...done].sort(byName).map(line)}`, { help: "rooms" }) : nothing}
-      ${!open.length && !done.length ? html`<div class="empty">No devices yet</div>` : nothing}`;
+      <span class="ct">${this.roomSelect(d)}${d.room || !d.suggested ? nothing : html`<button class="btn" aria-label=${`Use this room for ${d.name}`} @click=${() => void this.store.change("rooms/set", { rooms: { [d.ieee]: d.suggested!.area_id } })}>${icon(mdiCheck, 18)}</button>`}</span></div>`;
+    return group("Devices without an area", html`${[...open].sort((a, b) => Number(!!a.room) - Number(!!b.room) || a.name.localeCompare(b.name)).map(line)}`, {
+      help: "rooms",
+      sub: "All others have the room of their area in Home Assistant",
+      actions: html`<span class="chip">${open.length}</span>`,
+    });
   }
 }
