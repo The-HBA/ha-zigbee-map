@@ -1,0 +1,31 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Zigbee Map",
+        "description": "Shows your Zigbee2MQTT network on your own floor plan. After this step, open **Zigbee Map** in the sidebar.",
+        "data": { "base_topic": "Base topic of Zigbee2MQTT" },
+        "data_description": { "base_topic": "Keep zigbee2mqtt unless you changed it in Zigbee2MQTT's MQTT settings." }
+      },
+      "reconfigure": {
+        "title": "Zigbee Map",
+        "data": { "base_topic": "Base topic of Zigbee2MQTT" },
+        "data_description": { "base_topic": "Keep zigbee2mqtt unless you changed it in Zigbee2MQTT's MQTT settings." }
+      }
+    },
+    "error": { "invalid_topic": "This is not a valid MQTT topic." },
+    "abort": {
+      "mqtt_missing": "Set up the MQTT integration first, then add Zigbee Map again.",
+      "reconfigure_successful": "The base topic was changed."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_scan": { "name": "Last scan" },
+      "scan_result": { "name": "Scan result", "state": { "ok": "OK", "failed": "Failed" } },
+      "weak_devices": { "name": "Devices with a weak link", "unit_of_measurement": "devices" },
+      "silent_routers": { "name": "Routers that did not answer", "unit_of_measurement": "routers" },
+      "offline_devices": { "name": "Offline devices", "unit_of_measurement": "devices" }
+    }
+  }
+}

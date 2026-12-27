@@ -1,0 +1,369 @@
+/** Everything that can be worked out without a page (tested in test/logic.test.mjs). */
+import type { Device, Floor, Link, Point, RoomNode, ScanHead, Settings, Shape } from "./types";
+
+export type Quality = "good" | "fair" | "weak" | "none";
+export type Direction = "weaker" | "stronger";
+export type LinkFilter = "best" | "weak" | "all" | "none";
+
+type Limits = Pick<Settings, "lqi_weak" | "lqi_good">;
+
+export function quality(lqi: number | null, limits: Limits): Quality {
+  if (lqi === null) return "none";
+  if (lqi < limits.lqi_weak) return "weak";
+  return lqi < limits.lqi_good ? "fair" : "good";
+}
+
+export const QUALITY_WORD: Record<Quality, string> = { good: "Good", fair: "Fair", weak: "Weak", none: "No data" };
+
+/** The number a link is shown with: its weaker direction, unless the user asks for the stronger. */
+export function linkValue(link: Link, direction: Direction = "weaker"): number {
+  return direction === "weaker" ? link.weak : Math.max(link.ab ?? 0, link.ba ?? 0);
+}
+
+export const linkKey = (link: { a: string; b: string }): string => `${link.a}|${link.b}`;
+
+/** The strongest link of every device, as a set of link keys. */
+export function bestLinks(links: Link[], direction: Direction = "weaker"): Set<string> {
+  const best = new Map<string, Link>();
+  for (const link of links)
+    for (const end of [link.a, link.b]) {
+      const old = best.get(end);
+      if (!old || linkValue(link, direction) > linkValue(old, direction)) best.set(end, link);
+    }
+  return new Set([...best.values()].map(linkKey));
+}
+
+/** ``best`` shows each router's best link and every link of the battery devices, which have few. */
+export function linksToShow(
+  links: Link[],
+  filter: LinkFilter,
+  selected: string | null,
+  limits: Limits,
+  direction: Direction,
+  battery: Set<string> = new Set(),
+): Link[] {
+  if (selected) return links.filter((link) => link.a === selected || link.b === selected);
+  if (filter === "none") return [];
+  if (filter === "all") return links;
+  if (filter === "weak") return links.filter((link) => quality(linkValue(link, direction), limits) === "weak");
+  const best = bestLinks(links, direction);
+  return links.filter((link) => best.has(linkKey(link)) || battery.has(link.a) || battery.has(link.b));
+}
+
+export interface Neighbour {
+  ieee: string;
+  link: Link;
+  /** How well this device hears the other one, and is heard by it. */
+  hears: number | null;
+  heard: number | null;
+}
+
+export function neighbours(ieee: string, links: Link[]): Neighbour[] {
+  return links
+    .filter((link) => link.a === ieee || link.b === ieee)
+    .map((link) =>
+      link.a === ieee
+        ? { ieee: link.b, link, hears: link.ab, heard: link.ba }
+        : { ieee: link.a, link, hears: link.ba, heard: link.ab },
+    )
+    .sort((one, two) => two.link.weak - one.link.weak);
+}
+
+/** The links on which a router calls this device its child. A battery device uses only one of them. */
+export const claims = (ieee: string, links: Link[]): Link[] => links.filter((link) => link.child === ieee);
+
+/** Links of battery devices that several routers claim, without the strongest claim: probably old entries. */
+export function doubtful(links: Link[], battery: Set<string>): Set<string> {
+  const best = new Map<string, Link>();
+  const found = new Set<string>();
+  for (const link of links) {
+    const device = link.child;
+    if (!device || !battery.has(device)) continue;
+    const old = best.get(device);
+    if (old) found.add(linkKey(old.weak >= link.weak ? link : old));
+    if (!old || link.weak > old.weak) best.set(device, link);
+  }
+  return found;
+}
+
+/** Metres between two devices on the same floor plan, or null. */
+export function metresBetween(a: Device | undefined, b: Device | undefined): number | null {
+  if (!a?.position || !b?.position || a.position.floor !== b.position.floor) return null;
+  return Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y);
+}
+
+// ------------------------------------------------------------------------- filters
+
+export interface Filter {
+  text: string;
+  state: "all" | "weak" | "offline" | "nodata";
+  type: "all" | "Router" | "EndDevice";
+  room: string;
+}
+export const NO_FILTER: Filter = { text: "", state: "all", type: "all", room: "" };
+
+export const filterOn = (filter: Filter): boolean =>
+  filter.state !== "all" || filter.type !== "all" || filter.room !== "" || filter.text.trim() !== "";
+
+export const roomOf = (device: Device): string | null => device.room ?? device.suggested?.area_id ?? null;
+
+export function matches(device: Device, filter: Filter, limits: Limits): boolean {
+  if (filter.state === "weak" && quality(device.best, limits) !== "weak") return false;
+  if (filter.state === "offline" && device.online !== false) return false;
+  if (filter.state === "nodata" && device.best !== null) return false;
+  if (filter.type !== "all" && device.type !== filter.type) return false;
+  if (filter.room && roomOf(device) !== filter.room) return false;
+  const text = filter.text.trim().toLowerCase();
+  return !text || `${device.name} ${device.model ?? ""} ${device.vendor ?? ""} ${device.ieee}`.toLowerCase().includes(text);
+}
+
+/** The rooms of a floor: drawn on it, or with a device on it. With a single floor that is every room. */
+export function roomsOn(floor: string, floors: number, devices: Device[], shapes: Shape[]): Set<string> {
+  const rooms = new Set(shapes.filter((s) => s.floor === floor).map((s) => s.area));
+  for (const device of devices) {
+    const room = roomOf(device);
+    if (room && (floors < 2 || device.position?.floor === floor)) rooms.add(room);
+  }
+  return rooms;
+}
+
+// ------------------------------------------------------------------------- drawing a room
+
+export const corner = (p: Point): RoomNode => ({ p, i: null, o: null });
+
+export const box = (a: Point, b: Point): RoomNode[] => [a, [b[0], a[1]] as Point, b, [a[0], b[1]] as Point].map(corner);
+
+export const mirrored = (centre: Point, [x, y]: Point): Point => [2 * centre[0] - x, 2 * centre[1] - y];
+
+export const movedPath = (path: RoomNode[], move: (p: Point) => Point): RoomNode[] =>
+  path.map(({ p, i, o }) => ({ p: move(p), i: i && move(i), o: o && move(o) }));
+
+/** The path for an SVG. */
+export function pathData(path: RoomNode[], closed: boolean, screen: (p: Point) => Point): string {
+  const at = (p: Point): string => screen(p).map((v) => v.toFixed(1)).join(" ");
+  if (!path.length) return "";
+  const edges = path.map((node, k) => [node, path[(k + 1) % path.length]] as const);
+  if (!closed) edges.pop();
+  const lines = edges.map(([a, b]) => (a.o || b.i ? `C${at(a.o ?? a.p)} ${at(b.i ?? b.p)} ${at(b.p)}` : `L${at(b.p)}`));
+  return `M${at(path[0].p)}${lines.join("")}${closed ? "Z" : ""}`;
+}
+
+/** Three corners, or two with a curve between them. */
+export const canClose = (path: RoomNode[]): boolean => path.length > 2 || (path.length === 2 && path.some((n) => n.i || n.o));
+
+/** A new corner in the middle of an edge; a curve keeps its form. */
+export function divided(path: RoomNode[], edge: number): RoomNode[] {
+  const next = (edge + 1) % path.length;
+  const [a, b] = [path[edge], path[next]];
+  const mid = (p: Point, q: Point): Point => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+  const result = [...path];
+  if (!a.o && !b.i) {
+    result.splice(edge + 1, 0, corner(mid(a.p, b.p)));
+    return result;
+  }
+  const [c1, c2] = [a.o ?? a.p, b.i ?? b.p];
+  const [q0, q1, q2] = [mid(a.p, c1), mid(c1, c2), mid(c2, b.p)];
+  const [r0, r1] = [mid(q0, q1), mid(q1, q2)];
+  result[edge] = { ...a, o: q0 };
+  result[next] = { ...result[next], i: q2 };
+  result.splice(edge + 1, 0, { p: mid(r0, r1), i: r0, o: r1 });
+  return result;
+}
+
+/** The middle of an edge, where a new corner can be pulled out. */
+export const middleOf = (path: RoomNode[], edge: number): Point => divided(path, edge)[edge + 1].p;
+
+/** A corner becomes a curve along its two neighbours, or a curve becomes a corner. */
+export function bent(path: RoomNode[], index: number): RoomNode[] {
+  const node = path[index];
+  if (node.i || node.o) return path.map((n, k) => (k === index ? corner(n.p) : n));
+  const [before, after] = [path[(index + path.length - 1) % path.length].p, path[(index + 1) % path.length].p];
+  const [dx, dy] = [(after[0] - before[0]) / 5, (after[1] - before[1]) / 5];
+  const [x, y] = node.p;
+  return path.map((n, k) => (k === index ? { p: n.p, i: [x - dx, y - dy], o: [x + dx, y + dy] } : n));
+}
+
+/** Pull a point onto a corner nearby, else into line with corners above, below or beside it. */
+export function snapped([x, y]: Point, targets: Point[], reach: number): Point {
+  let near: Point | null = null;
+  let best = reach;
+  for (const t of targets) {
+    const away = Math.hypot(t[0] - x, t[1] - y);
+    if (away < best) [best, near] = [away, t];
+  }
+  if (near) return [near[0], near[1]];
+  const line = (value: number, values: number[]): number => {
+    let found = value;
+    let least = reach * 0.6;
+    for (const v of values) if (Math.abs(v - value) < least) [least, found] = [Math.abs(v - value), v];
+    return found;
+  };
+  return [line(x, targets.map((t) => t[0])), line(y, targets.map((t) => t[1]))];
+}
+
+// ------------------------------------------------------------------------- metres and pixels
+
+export type Placement = Pick<Floor, "scale" | "angle" | "tx" | "ty">;
+
+/** Metres on the floor of a picture's pixel (the same as geometry.py). */
+export function toPlan(p: Placement, [x, y]: Point): Point {
+  const c = Math.cos(p.angle) * p.scale;
+  const s = Math.sin(p.angle) * p.scale;
+  return [c * x - s * y + p.tx, s * x + c * y + p.ty];
+}
+
+export function toImage(p: Placement, [x, y]: Point): Point {
+  const c = Math.cos(p.angle) / p.scale;
+  const s = Math.sin(p.angle) / p.scale;
+  return [c * (x - p.tx) + s * (y - p.ty), -s * (x - p.tx) + c * (y - p.ty)];
+}
+
+export interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export function boxOf(points: Point[]): Box {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
+}
+
+export function floorBox(floor: Floor): Box {
+  const w = floor.width ?? 1000;
+  const h = floor.height ?? 700;
+  return boxOf([[0, 0], [w, 0], [w, h], [0, h]].map((p) => toPlan(floor, p as Point)));
+}
+
+/** screen = k * metres + (ox, oy) */
+export interface View {
+  k: number;
+  ox: number;
+  oy: number;
+}
+
+/** The whole box in the window. More room can be left free above and below, for what is written there. */
+export function fit(box: Box, width: number, height: number, margin = 8, above = margin, below = margin): View {
+  const k = Math.max(
+    1e-6,
+    Math.min((width - 2 * margin) / (box.right - box.left), (height - above - below) / (box.bottom - box.top)),
+  );
+  return {
+    k,
+    ox: (width - k * (box.left + box.right)) / 2,
+    oy: (above + height - below - k * (box.top + box.bottom)) / 2,
+  };
+}
+
+/** Zoom by a factor around a point of the screen, between a third and thirty times the fitted size. */
+export function zoomed(view: View, factor: number, [x, y]: Point, fitted: View): View {
+  const k = Math.min(fitted.k * 30, Math.max(fitted.k / 3, view.k * factor));
+  const f = k / view.k;
+  return { k, ox: x - f * (x - view.ox), oy: y - f * (y - view.oy) };
+}
+
+/** A round length for the scale bar that is 50 to 140 pixels long. */
+export function scaleBar(k: number): { metres: number; pixels: number } {
+  let metres = 0.01;
+  for (let power = -2; power < 5; power++)
+    for (const step of [1, 2, 5]) if (step * 10 ** power * k <= 140) metres = step * 10 ** power;
+  return { metres, pixels: metres * k };
+}
+
+/** A line within 3 degrees of level or upright becomes exactly that: walls are. */
+export function straightened(from: Point, to: Point): Point {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const limit = Math.tan((3 * Math.PI) / 180);
+  if (Math.abs(dy) < Math.abs(dx) * limit) return [to[0], from[1]];
+  if (Math.abs(dx) < Math.abs(dy) * limit) return [from[0], to[1]];
+  return to;
+}
+
+// ------------------------------------------------------------------------- names on the map
+
+export interface Label {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  rank: number;
+}
+
+/** The names that fit without lying on each other or on a device; the lowest rank goes first. */
+export function placeLabels(labels: Label[], radius = 13, height = 15): Set<string> {
+  const taken: Box[] = labels.map((l) => ({ left: l.x - 9, right: l.x + 9, top: l.y - 9, bottom: l.y + 9 }));
+  const shown = new Set<string>();
+  const order = labels.map((label, index) => ({ label, index })).sort((a, b) => a.label.rank - b.label.rank);
+  for (const { label, index } of order) {
+    const box = {
+      left: label.x - label.width / 2,
+      right: label.x + label.width / 2,
+      top: label.y + radius,
+      bottom: label.y + radius + height,
+    };
+    const free = taken.every(
+      (t, i) => i === index || t.left >= box.right || t.right <= box.left || t.top >= box.bottom || t.bottom <= box.top,
+    );
+    if (free || label.rank < 0) {
+      taken.push(box);
+      shown.add(label.id);
+    }
+  }
+  return shown;
+}
+
+// ------------------------------------------------------------------------- words
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+export { plural };
+
+export function ago(ms: number, now: number): string {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 48 * 3600) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} days ago`;
+}
+
+export function duration(seconds: number): string {
+  if (seconds < 90) return `${Math.round(seconds)} s`;
+  const min = Math.floor(seconds / 60);
+  if (min < 60) return `${min} min ${Math.round(seconds % 60)} s`;
+  return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+export function bytes(n: number): string {
+  if (n < 1000) return `${n} B`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)} kB`;
+  return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 1 : 0)} MB`;
+}
+
+export const metres = (m: number): string => `${m < 10 ? m.toFixed(2) : m.toFixed(1)} m`;
+
+/** How far back a number of scans reaches with a schedule, or "" without one. */
+export function reach(settings: Settings, keep: number): string {
+  const hours = { off: 0, hours: settings.schedule_hours, daily: 24, weekly: 168 }[settings.schedule_mode];
+  if (!hours || !keep) return "";
+  const days = (hours * keep) / 24;
+  if (days < 2) return `about ${plural(Math.round(hours * keep), "hour")}`;
+  if (days < 60) return `about ${plural(Math.round(days), "day")}`;
+  return days < 730 ? `about ${plural(Math.round(days / 30.4), "month")}` : `about ${plural(Math.round(days / 365), "year")}`;
+}
+
+export const TRIGGER_WORD: Record<ScanHead["trigger"], string> = {
+  manual: "By hand",
+  schedule: "Schedule",
+  external: "Started in Zigbee2MQTT",
+};
+
+/** What is wrong with a device, worst first; the reason it is worth a look. */
+export function problem(device: Device, limits: Limits): { word: string; quality: Quality | "offline" | "silent"; rank: number } | null {
+  if (device.online === false) return { word: "Offline", quality: "offline", rank: 0 };
+  if (device.answered === false) return { word: "Did not answer the scan", quality: "silent", rank: 1 };
+  if (quality(device.best, limits) === "weak") return { word: `Best link is weak (${device.best})`, quality: "weak", rank: 2 };
+  if (device.scanned && device.best === null) return { word: "No router reported it", quality: "none", rank: 3 };
+  return null;
+}

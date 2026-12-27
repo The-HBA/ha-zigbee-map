@@ -1,0 +1,5 @@
+pytest-homeassistant-custom-component==0.13.375
+# The version this Home Assistant uses; the test helpers do not pin it and newer ones break them.
+habluetooth==7.1.2
+paho-mqtt==2.1.0
+ruff
