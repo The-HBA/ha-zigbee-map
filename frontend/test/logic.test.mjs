@@ -162,3 +162,16 @@ test("corners go onto walls, devices onto their side of one", () => {
   assert.deepEqual(L.besideWall([202, 100], walls, 8), [200, 100]);
   assert.deepEqual(L.besideWall([100, 150], walls, 8), [100, 150]);
 });
+
+test("marks stand beside the walls, not over them", () => {
+  const walls = L.findWalls(picture(400, 300, HOME), 400, 300); // the upright one in the middle covers 200 to 206
+  const at = (p, radius = 12) => L.clearOfWalls(p, walls, radius);
+  assert.deepEqual(at([206, 100]), [218, 100]);
+  assert.deepEqual(at([200, 100]), [188, 100]);
+  assert.deepEqual(at([212, 100]), [218, 100]); // too near counts too, so a mark never jumps while it moves away
+  assert.deepEqual(at([230, 100]), [230, 100]);
+  assert.deepEqual(at([206, 30]), [218, 42]); // a corner
+  assert.deepEqual(at([203, 100]), [203, 100]); // in the wall on purpose
+  assert.deepEqual(at([206, 150], 100), [288, 150]); // no room for it: the middle between the walls
+  assert.deepEqual(at([206, 100], 2), [208, 100]); // zoomed in
+});

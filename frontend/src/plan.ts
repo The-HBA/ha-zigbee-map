@@ -8,7 +8,7 @@ import { css, html, LitElement, nothing, svg, type PropertyValues } from "lit";
 import { mdiAlertCircle, mdiFitToPageOutline, mdiMinus, mdiPlus } from "@mdi/js";
 import { iconOf } from "./icons";
 import {
-  besideWall, box, canClose, corner, divided, findWalls, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, onWalls, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
+  besideWall, box, canClose, clearOfWalls, corner, divided, findWalls, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, onWalls, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
   type Direction, type View, type Wall,
 } from "./logic";
 import { shared } from "./styles";
@@ -26,8 +26,11 @@ export interface RoomOnPlan {
 }
 
 const CLICK_PX = 6;
-/** How near a wall must be, on the screen, for a corner or a device to go onto it. */
+/** How near a wall must be, on the screen, for a corner of a room to go onto it. */
 const WALL_PX = 14;
+/** The same for a device: from the edge of its mark, which stands this far off the wall. */
+const NEAR_PX = 6;
+const GAP_PX = 1.5;
 /** The picture is made this small to look for its walls: enough for them, and quick on a phone. */
 const LOOK_PX = 1600;
 
@@ -57,6 +60,13 @@ async function wallsOf(image: string): Promise<Wall[]> {
   }));
 }
 
+/** Half the size of a device's mark, on the screen. */
+function radiusOf(device: Device): number {
+  if (device.type === "Coordinator") return 14;
+  const router = device.type === "Router";
+  return iconOf(device) ? (router ? 11.5 : 10.5) : router ? 9 : 7.5;
+}
+
 export class PlanView extends LitElement {
   static override properties = {
     floor: { attribute: false },
@@ -84,6 +94,7 @@ export class PlanView extends LitElement {
     view: { state: true },
     drag: { state: true },
     hover: { state: true },
+    walls: { state: true },
   };
 
   floor!: Floor;
@@ -119,17 +130,17 @@ export class PlanView extends LitElement {
   view: View | null = null;
   drag: { ieee: string; x: number; y: number } | null = null;
   hover: string | null = null;
+  /** In pixels of the picture. Found a moment after it is there. */
+  walls: Wall[] = [];
   /** Where the mouse is while the pen waits for the next corner. */
   cursor: Point | null = null;
 
   private fitted: View = { k: 1, ox: 0, oy: 0 };
   private size: Point = [0, 0];
   private pointers = new Map<number, Point>();
-  private start: { at: Point; view: View; moved: boolean; ieee: string | null; link: string | null; end: "from" | "to" | null; room: string | null; grip: { kind: string; index: number } | null; draft: RoomNode[] } | null = null;
+  private start: { at: Point; spot: Point; view: View; moved: boolean; ieee: string | null; link: string | null; end: "from" | "to" | null; room: string | null; grip: { kind: string; index: number } | null; draft: RoomNode[] } | null = null;
   private watcher = new ResizeObserver(() => this.resized());
   private ink: CanvasRenderingContext2D | null = null;
-  /** In pixels of the picture. */
-  private walls: Wall[] = [];
   /** Alt is held: nothing snaps. */
   private free = false;
 
@@ -246,7 +257,7 @@ export class PlanView extends LitElement {
         this.view = this.fitted;
       }
     }
-    if ((changed.has("image") || changed.has("mode")) && this.mode !== "look") void this.lookForWalls();
+    if (changed.has("image")) void this.lookForWalls();
     this.toggleAttribute("fits", !this.view || this.view.k <= this.fitted.k * 1.01);
     this.setAttribute("mode", this.mode);
   }
@@ -280,8 +291,16 @@ export class PlanView extends LitElement {
   }
 
   /** A device near a wall goes onto it: switches and sockets are there. */
-  private toWall(p: Point): Point {
-    return toPlan(this.floor, besideWall(toImage(this.floor, p), this.walls, WALL_PX / this.view!.k / this.floor.scale));
+  private toWall(p: Point, device?: Device): Point {
+    const reach = (device ? radiusOf(device) : 11.5) + GAP_PX + NEAR_PX;
+    return toPlan(this.floor, besideWall(toImage(this.floor, p), this.walls, reach / this.view!.k / this.floor.scale));
+  }
+
+  /** Where a device's mark is on the screen: beside a wall, not over it. While it is dragged, where it would go. */
+  private spot(device: Device): Point {
+    const { x, y } = this.drag?.ieee === device.ieee ? this.drag : device.position!;
+    const clear = clearOfWalls(toImage(this.floor, [x, y]), this.walls, (radiusOf(device) + GAP_PX) / this.view!.k / this.floor.scale);
+    return this.screen(toPlan(this.floor, clear));
   }
 
   private screen([x, y]: Point): Point {
@@ -323,12 +342,15 @@ export class PlanView extends LitElement {
     const path = e.composedPath() as Element[];
     const data = (name: string): string | null =>
       path.map((el) => (el instanceof Element ? el.getAttribute(name) : null)).find((v) => v !== null) ?? null;
+    // Where rooms are chosen, the devices are only there to see.
+    const ieee = this.roomNames ? null : this.nearest(at) ?? data("data-ieee");
+    const held = this.devices.find((d) => d.ieee === ieee);
     this.start = {
       at,
+      spot: held?.position ? this.spot(held) : at,
       view: this.view,
       moved: false,
-      // Where rooms are chosen, the devices are only there to see.
-      ieee: this.roomNames ? null : this.nearest(at) ?? data("data-ieee"),
+      ieee,
       link: data("data-link"),
       end: data("data-end") as "from" | "to" | null,
       room: data("data-room"),
@@ -344,7 +366,7 @@ export class PlanView extends LitElement {
     let best = 22;
     for (const d of this.devices) {
       if (!d.position) continue;
-      const [x, y] = this.screen([d.position.x, d.position.y]);
+      const [x, y] = this.spot(d);
       const away = Math.hypot(x - at[0], y - at[1]);
       if (away < best) [best, found] = [away, d.ieee];
     }
@@ -498,9 +520,9 @@ export class PlanView extends LitElement {
     if (this.mode === "place" && start.ieee) {
       const device = this.devices.find((d) => d.ieee === start.ieee);
       if (!device?.position) return;
-      const [sx, sy] = this.screen([device.position.x, device.position.y]);
+      const [sx, sy] = start.spot;
       const to = this.metres([sx + at[0] - start.at[0], sy + at[1] - start.at[1]]);
-      const [x, y] = this.free ? to : this.toWall(to);
+      const [x, y] = this.free ? to : this.toWall(to, device);
       this.drag = { ieee: start.ieee, x, y };
     } else if (this.mode === "line") {
       const pixel = (p: Point): Point => toImage(this.floor, this.metres(p));
@@ -553,7 +575,10 @@ export class PlanView extends LitElement {
       fire(this, "pick", { ieee: device.ieee });
     } else if (way && this.mode === "place" && device.position) {
       e.preventDefault();
-      fire(this, "move", { ieee: device.ieee, x: device.position.x + way[0], y: device.position.y + way[1] });
+      // Away from a wall the step begins where the mark is drawn, or it would not be seen to move.
+      const drawn = this.metres(this.spot(device));
+      const [x, y] = [device.position.x, device.position.y].map((old, k) => (way[k] ? (way[k] > 0 ? Math.max(old, drawn[k]) : Math.min(old, drawn[k])) : old) + way[k]);
+      fire(this, "move", { ieee: device.ieee, x, y });
     }
   }
 
@@ -597,7 +622,7 @@ export class PlanView extends LitElement {
     const hub = device.type === "Coordinator";
     const router = device.type === "Router";
     const picture = hub ? null : iconOf(device);
-    const radius = hub ? 14 : picture ? (router ? 11.5 : 10.5) : router ? 9 : 7.5;
+    const radius = radiusOf(device);
     const cross = this.otherFloor.get(device.ieee);
     return svg`<g class="dev ${on ? "on" : ""} ${hub ? "hub" : ""} ${device.online === false ? "off" : ""} ${this.faded.has(device.ieee) ? "faded" : ""} ${device.position?.auto ? "auto" : ""}"
         transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" data-ieee=${device.ieee} role="button" tabindex="0"
@@ -660,8 +685,7 @@ export class PlanView extends LitElement {
     const view = this.view;
     const floor = this.floor;
     const places = new Map<string, Point>();
-    for (const d of this.devices)
-      if (d.position) places.set(d.ieee, this.screen(this.drag?.ieee === d.ieee ? [this.drag.x, this.drag.y] : [d.position.x, d.position.y]));
+    for (const d of this.devices) if (d.position) places.set(d.ieee, this.spot(d));
 
     const drawn = this.links.filter((link) => places.has(link.a) && places.has(link.b));
     const linked = new Set(this.selected ? drawn.flatMap((l) => [l.a, l.b]) : []);

@@ -282,7 +282,7 @@ export class EditArea extends Area {
       ${this.data.floors.length ? html`<p class="sm muted" style="padding:6px 0">${
         !device.position
           ? this.narrow ? "Tap its spot on the plan." : "Drag it from the list onto the plan, or click its spot."
-          : `Drag it on the plan. Near a wall it goes onto the wall${this.narrow ? "; zoom in to place it beside one" : "; hold Alt to place it freely, or move it 10 cm with the arrow keys"}.`
+          : `Drag it on the plan. Near a wall it goes onto the side it is on${this.narrow ? "; zoom in to place it beside one" : "; hold Alt to place it freely, or move it 10 cm with the arrow keys"}.`
       }</p>` : nothing}
       ${device.position
         ? html`<div class="btns">${device.position.auto ? html`<button class="btn" @click=${() => void this.store.change("position/confirm", { ieees: [device.ieee] })}>${icon(mdiCheck, 18)}The spot is right</button>` : nothing}

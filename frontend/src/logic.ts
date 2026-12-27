@@ -313,6 +313,24 @@ export function besideWall(p: Point, walls: Wall[], reach: number): Point {
   return wall.way === "v" ? [side(p[0]), p[1]] : [p[0], side(p[1])];
 }
 
+/**
+ * Where a mark is drawn so that it stands beside the walls around it instead of covering them; between two walls
+ * that are too close, in the middle. What is put into the middle of a wall on purpose stays there.
+ */
+export function clearOfWalls(p: Point, walls: Wall[], radius: number): Point {
+  const clear = (way: "h" | "v", across: number, along: number): number => {
+    let [low, high] = [-Infinity, Infinity];
+    for (const w of walls) {
+      if (w.way !== way || along < w.from || along > w.to) continue;
+      if (Math.abs(across - w.at) < w.half / 2) return across;
+      if (across > w.at) low = Math.max(low, w.at + w.half + radius);
+      else high = Math.min(high, w.at - w.half - radius);
+    }
+    return low > high ? (low + high) / 2 : Math.min(Math.max(across, low), high);
+  };
+  return [clear("v", p[0], p[1]), clear("h", p[1], p[0])];
+}
+
 // ------------------------------------------------------------------------- metres and pixels
 
 export type Placement = Pick<Floor, "scale" | "angle" | "tx" | "ty">;
