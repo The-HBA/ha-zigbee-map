@@ -1,6 +1,6 @@
 /** The page: toolbar, areas, help, dialogs, and the live connection to the integration. */
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
-import { mdiAlertOutline, mdiClose, mdiCogOutline, mdiFloorPlan, mdiHistory, mdiMenu, mdiPencilRuler, mdiRadar } from "@mdi/js";
+import { mdiAlertOutline, mdiClose, mdiCogOutline, mdiFloorPlan, mdiHeartPulse, mdiHistory, mdiMenu, mdiPencilRuler, mdiRadar } from "@mdi/js";
 import { HELP, type HelpId } from "./help";
 import { ago, duration, plural } from "./logic";
 import { place } from "./area";
@@ -11,7 +11,7 @@ import { shared } from "./styles";
 import type { Hass, Overview } from "./types";
 import { errorText, fire, help, icon, note, toggle } from "./ui";
 
-type AreaId = "map" | "edit" | "history" | "settings";
+type AreaId = "map" | "health" | "edit" | "history" | "settings";
 interface Dialog {
   title: string;
   text?: string;
@@ -24,8 +24,9 @@ interface Dialog {
 
 const AREAS: { id: AreaId; name: string; icon: string; admin: boolean }[] = [
   { id: "map", name: "Map", icon: mdiFloorPlan, admin: false },
-  { id: "edit", name: "Edit plan", icon: mdiPencilRuler, admin: true },
+  { id: "health", name: "Health", icon: mdiHeartPulse, admin: false },
   { id: "history", name: "History", icon: mdiHistory, admin: false },
+  { id: "edit", name: "Edit plan", icon: mdiPencilRuler, admin: true },
   { id: "settings", name: "Settings", icon: mdiCogOutline, admin: true },
 ];
 
@@ -203,12 +204,13 @@ export class ZigbeeMapPanel extends LitElement {
     this.dialog = e.detail;
   };
 
-  private onGo = async (e: CustomEvent<{ area: AreaId; tab?: EditArea["tab"]; ieee?: string }>): Promise<void> => {
+  private onGo = async (e: CustomEvent<{ area: AreaId; tab?: EditArea["tab"]; ieee?: string; ghost?: string }>): Promise<void> => {
     e.stopPropagation();
     this.area = e.detail.area;
     await this.updateComplete;
     this.renderRoot.querySelector("main")?.scrollTo(0, 0);
     if (e.detail.tab) this.renderRoot.querySelector<EditArea>("zmap-edit")!.tab = e.detail.tab;
+    if (e.detail.ghost) this.renderRoot.querySelector<MapArea>("zmap-map")!.chooseGhost(e.detail.ghost);
     if (e.detail.ieee) this.renderRoot.querySelector<MapArea>("zmap-map")!.choose(e.detail.ieee);
   };
 
@@ -250,6 +252,7 @@ export class ZigbeeMapPanel extends LitElement {
     const { store, tick, small } = this;
     switch (this.area) {
       case "map": return html`<zmap-map .store=${store} .tick=${tick} .narrow=${small}></zmap-map>`;
+      case "health": return html`<zmap-health .store=${store} .tick=${tick} .narrow=${small}></zmap-health>`;
       case "edit": return html`<zmap-edit .store=${store} .tick=${tick} .narrow=${small}></zmap-edit>`;
       case "history": return html`<zmap-history .store=${store} .tick=${tick} .narrow=${small}></zmap-history>`;
       case "settings": return html`<zmap-settings .store=${store} .tick=${tick} .narrow=${small}></zmap-settings>`;
@@ -258,9 +261,10 @@ export class ZigbeeMapPanel extends LitElement {
 
   private chip(data: Overview) {
     const { status, scan } = data;
-    const state = status.bridge_online === false ? "bad" : status.bridge_online === null ? "off" : "";
+    const down = status.network.problem === true;
+    const state = down || status.bridge_online === false ? "bad" : status.bridge_online === null ? "off" : "";
     const age = scan ? `Scanned ${ago(Date.parse(scan.at), this.now)}` : "Not scanned yet";
-    const words = this.small ? [scan ? ago(Date.parse(scan.at), this.now).replace(" ago", "") : "No scan"] : [status.bridge_online === false ? "Zigbee2MQTT offline" : "", status.offline ? `${status.offline} offline` : "", age];
+    const words = this.small ? [down ? "Network down" : scan ? ago(Date.parse(scan.at), this.now).replace(" ago", "") : "No scan"] : [status.bridge_online === false ? "Zigbee2MQTT offline" : down ? "Network down" : "", status.offline ? `${status.offline} offline` : "", age];
     return html`<span class="stat" title=${scan ? this.store.when(scan.at) : ""}><i class=${state}></i><span>${words.filter(Boolean).join(" · ")}</span></span>`;
   }
 
@@ -275,8 +279,13 @@ export class ZigbeeMapPanel extends LitElement {
   }
 
   private warnings(data: Overview) {
-    const { failure, bridge_online } = data.status;
+    const { failure, bridge_online, network } = data.status;
     if (bridge_online === false) return html`<div class="top">${note(mdiAlertOutline, "Zigbee2MQTT is offline. The map shows the last scan.", true)}</div>`;
+    if (network.problem && network.since !== null)
+      return html`<div class="top">${note(mdiAlertOutline, network.cause === "quiet"
+        ? `No Zigbee device was heard since ${this.store.when(network.since * 1000)}, although Zigbee2MQTT says it is online.`
+        : `No connection to the MQTT broker since ${this.store.when(network.since * 1000)}.`, true,
+        this.area === "health" ? nothing : html`<button class="btn" @click=${() => (this.area = "health")}>What to do</button>`)}</div>`;
     if (failure && this.seenFailure !== failure.at)
       return html`<div class="top">${note(mdiAlertOutline, html`The scan of ${this.store.when(failure.at)} failed: ${failure.error}. The map shows the last good scan.`, true,
         html`<button class="ico" aria-label="Close" @click=${() => { this.seenFailure = failure.at; this.requestUpdate(); }}>${icon(mdiClose, 18)}</button>`)}</div>`;

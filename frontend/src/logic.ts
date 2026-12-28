@@ -5,7 +5,7 @@ export type Quality = "good" | "fair" | "weak" | "none";
 export type Direction = "weaker" | "stronger";
 export type LinkFilter = "best" | "weak" | "all" | "none";
 
-type Limits = Pick<Settings, "lqi_weak" | "lqi_good">;
+export type Limits = Pick<Settings, "lqi_weak" | "lqi_good">;
 
 export function quality(lqi: number | null, limits: Limits): Quality {
   if (lqi === null) return "none";
@@ -461,7 +461,7 @@ export function ago(ms: number, now: number): string {
 export function duration(seconds: number): string {
   if (seconds < 90) return `${Math.round(seconds)} s`;
   const min = Math.floor(seconds / 60);
-  if (min < 60) return `${min} min ${Math.round(seconds % 60)} s`;
+  if (min < 60) return min >= 10 || Math.round(seconds % 60) === 0 ? `${min} min` : `${min} min ${Math.round(seconds % 60)} s`;
   return `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 

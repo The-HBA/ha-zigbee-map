@@ -20,6 +20,12 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "network": {
+        "name": "Network down",
+        "state_attributes": { "cause": { "name": "Cause", "state": { "quiet": "No device is heard", "zigbee2mqtt": "Zigbee2MQTT is offline", "broker": "No connection to the MQTT broker" } } }
+      }
+    },
     "sensor": {
       "last_scan": { "name": "Last scan" },
       "scan_result": { "name": "Scan result", "state": { "ok": "OK", "failed": "Failed" } },

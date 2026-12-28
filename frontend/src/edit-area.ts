@@ -1,5 +1,6 @@
 /** Edit plan: put devices on it; floors with their pictures and scale; rooms, drawn on it. */
 import { css, html, nothing } from "lit";
+import { guard } from "lit/directives/guard.js";
 import {
   mdiArrowLeft, mdiArrowRight, mdiCheck, mdiChevronRight, mdiCircleSmall, mdiDeleteOutline, mdiMapMarkerOff, mdiPencilOutline, mdiPlus, mdiRuler, mdiUndo,
   mdiUpload, mdiVectorCombine, mdiVectorCurve, mdiVectorRectangle, mdiVectorSquare,
@@ -203,18 +204,18 @@ export class EditArea extends Area {
           <button class="btn" @click=${() => void this.addFloor()}>${icon(mdiPlus, 18)}Add a floor</button>
           ${this.back && !this.tool ? html`<button class="btn undo" @click=${() => { const { back } = this; this.back = null; this.moved.ieee = ""; void back?.(); }}>${icon(mdiUndo, 18)}Undo</button>` : nothing}
         </div>
-        ${floor.image
+        ${floor.image // guard: without it every render would put the old drawing back over the one under the finger
           ? html`<zmap-plan style=${this.planStyle(floor, 78)}
               .floor=${floor} .image=${this.imageOf(floor)} .devices=${here} .settings=${this.data.settings} .names=${this.tab !== "rooms"}
               .dark=${this.store.darkTheme && this.store.prefs.dark} .hint=${hint}
               .mode=${mode} .rooms=${this.tab === "rooms" ? this.roomsHere(floor) : []} .roomNames=${this.tab === "rooms"}
-              .draft=${this.drawing?.path ?? []} .node=${this.drawing?.node ?? null} .faded=${new Set(this.tab === "rooms" ? here.map((d) => d.ieee) : [])}
+              .draft=${guard([this.drawing?.path], () => this.drawing?.path ?? [])} .node=${this.drawing?.node ?? null} .faded=${new Set(this.tab === "rooms" ? here.map((d) => d.ieee) : [])}
               @draft=${(e: CustomEvent<{ path: RoomNode[]; closed: boolean; node: number | null }>) => {
                 const { path, closed, node } = e.detail;
                 if (this.drawing) this.drawing = { ...this.drawing, path, node, how: closed ? "shape" : this.drawing.how };
               }}
               @pick-room=${(e: CustomEvent<{ id: string }>) => this.openRoom(this.data.shapes.find((s) => s.id === e.detail.id))}
-              .selected=${this.tab === "devices" ? this.chosen : null} .line=${this.tool === "scale" ? this.line : null}
+              .selected=${this.tab === "devices" ? this.chosen : null} .line=${guard([this.tool, this.line], () => (this.tool === "scale" ? this.line : null))}
               .marks=${this.pairs.filter((p) => p.pixel).map((p) => p.pixel!)}
               @pick=${(e: CustomEvent<{ ieee: string | null }>) => { this.chosen = e.detail.ieee === this.chosen ? null : e.detail.ieee; this.picking = false; this.fromList = false; }}
               @move=${(e: CustomEvent<{ ieee: string; x: number; y: number }>) => void this.place(e.detail.ieee, floor, [e.detail.x, e.detail.y])}

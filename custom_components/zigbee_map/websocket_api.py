@@ -14,6 +14,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
 from . import protocol
@@ -227,7 +228,35 @@ async def _device_next(_hass: HomeAssistant, _connection: Any, msg: dict[str, An
     return await hub.async_next_routers(msg["ieee"])
 
 
+@_command("health")
+async def _health(_hass: HomeAssistant, _connection: Any, _msg: dict[str, Any], hub: Hub) -> dict[str, Any]:
+    return await hub.async_health()
+
+
+@_command("marks")
+async def _marks(_hass: HomeAssistant, _connection: Any, _msg: dict[str, Any], hub: Hub) -> list[dict[str, Any]]:
+    return await hub.async_health_marks()
+
+
 # ---------------------------------------------------------------------- changing
+
+
+@_command("mark/add", {vol.Required("text"): NAME, vol.Optional("at"): vol.All(int, vol.Range(min=0))}, change=True)
+async def _mark_add(_hass: HomeAssistant, _connection: Any, msg: dict[str, Any], hub: Hub) -> dict[str, int]:
+    """Note that something was changed in the network now, to compare before and after."""
+    now = int(dt_util.utcnow().timestamp())
+    return {"id": await hub.async_write(hub.db.add_mark, min(now, msg.get("at", now)), msg["text"])}
+
+
+@_command("mark/delete", {vol.Required("mark"): int}, change=True)
+async def _mark_delete(_hass: HomeAssistant, _connection: Any, msg: dict[str, Any], hub: Hub) -> None:
+    await hub.async_write(hub.db.delete_mark, msg["mark"])
+
+
+@_command("device/wall", {vol.Required("ieee"): _ieee, vol.Required("off"): bool}, change=True)
+async def _device_wall(_hass: HomeAssistant, _connection: Any, msg: dict[str, Any], hub: Hub) -> None:
+    """Note that people switch this router off at the wall. Nothing is sent to it."""
+    await hub.async_write(hub.db.set_wall_off, msg["ieee"], msg["off"])
 
 
 @_command("scan/start", {vol.Optional("routes", default=False): bool}, change=True)

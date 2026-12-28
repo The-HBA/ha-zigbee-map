@@ -36,6 +36,8 @@ from .const import (
     TRIGGER_SCHEDULE,
 )
 from .db import Database
+from .health import Health
+from .health_report import health_report, mark_report
 from .next_router import next_routers
 from .scanner import Scanner, ScanRefused
 from .schedule import next_run
@@ -60,13 +62,18 @@ class Hub:
         self.images = self.folder / IMAGES_DIR
         self.db = Database(self.folder / DB_FILE)
         self.settings = settings_module.current(entry.options)
+        self.health = Health(hass, self.changed, self._async_save_health, self._network_now)
         self.scanner = Scanner(
             hass,
             entry.data.get(CONF_BASE_TOPIC, DEFAULT_BASE_TOPIC),
+            self.health,
             self._on_scanner,
             self._async_scan_done,
             self._async_scan_failed,
         )
+        self.health.kinds = lambda ieee: self.scanner.devices.get(ieee, {}).get("type")
+        self._health_lock = asyncio.Lock()
+        self._trimmed = ""
         #: The last good scan with its links and device rows, ready for the panel.
         self.latest: dict[str, Any] | None = None
         self._stopped = False
@@ -86,6 +93,9 @@ class Hub:
     async def async_start(self) -> None:
         await self.hass.async_add_executor_job(self._open)
         await self._async_load()
+        self.health.async_start(
+            *await self.hass.async_add_executor_job(lambda: (self.db.get_meta("gaps"), self.db.open_outage()))
+        )
         await self.scanner.async_start()
         await self._async_plan()
         # A new device, or one that got another area.
@@ -129,6 +139,8 @@ class Hub:
             self._place_timer()
             self._place_timer = None
         self.scanner.async_stop()
+        self.health.async_stop()
+        counted, gaps = self.health.take(), self.health.watch.gaps
         heard = {ieee: at.isoformat(timespec="seconds") for ieee, at in self.scanner.last_message.items()}
 
         backup = not self._no_backup.is_set()
@@ -137,6 +149,8 @@ class Hub:
             if self.db.is_open:
                 if not backup:  # it is only for show, and a stop does not wait for a backup
                     self.db.set_meta("last_message", heard)
+                    self.db.set_meta("gaps", gaps)
+                    self.db.add_health(*counted)
                 self.db.close()
 
         await self.hass.async_add_executor_job(finish)
@@ -284,6 +298,39 @@ class Hub:
     def offline(self) -> int:
         return sum(1 for value in self.scanner.available.values() if not value)
 
+    # ------------------------------------------------------------------ health
+
+    def _network_now(self) -> tuple[bool | None, bool, int]:
+        any_device = any(device["type"] != protocol.COORDINATOR for device in self.scanner.devices.values())
+        if not self.scanner.devices:  # nothing came from the broker yet
+            any_device = self.latest is not None
+        return self.scanner.bridge_online, any_device, self.settings["quiet_min"]
+
+    async def _async_save_health(self) -> None:
+        async with self._health_lock:
+            if self._stopped or not self._no_backup.is_set():  # what is counted during a backup stays in memory
+                return
+
+            def store(counted: tuple[Any, ...], gaps: dict[str, float]) -> None:
+                if self.db.is_open:
+                    self.db.add_health(*counted)
+                    self.db.set_meta("gaps", gaps)
+                    if trim:  # once a day, also in a home that never scans
+                        self.db.trim(*trim)
+
+            today = dt_util.now().date().isoformat()
+            trim = (self.settings["keep_scans"], self.settings["keep_summary_days"], today) if today != self._trimmed else None
+            self._trimmed = today
+            await self.async_write(store, self.health.take(), dict(self.health.watch.gaps))
+
+    async def async_health(self) -> dict[str, Any]:
+        """Everything on the Health tab that is not in the overview."""
+        await self._async_save_health()
+        return await self.hass.async_add_executor_job(health_report, self.db, dt_util.now()) | {"network": self.health.status()}
+
+    async def async_health_marks(self) -> list[dict[str, Any]]:
+        return await self.hass.async_add_executor_job(mark_report, self.db, dt_util.now())
+
     # ------------------------------------------------------------------ devices into their rooms
 
     @callback
@@ -398,6 +445,13 @@ class Hub:
             _LOGGER.warning("The settings in the import are not valid and were left out")
         else:
             self.hass.config_entries.async_update_entry(self.entry, options=self.settings)
+
+        def outages() -> None:
+            self.db.close_outages()
+            if (now := self.health.watch.outage) is not None:
+                self.db.add_health([], [], [], [(now["start"], None, now["cause"])])
+
+        await self.async_write(outages)
         await self._async_load()
         await self._async_plan()
         self.changed()
@@ -511,6 +565,8 @@ class Hub:
                     "answered": row["answered"] if row else None,
                     "best": row["best"] if row else None,
                     "links": row["links"] if row else 0,
+                    # The user says that people switch it off at the wall.
+                    "wall_off": ieee in layout["wall_off"],
                 }
             )
         return result
@@ -523,6 +579,7 @@ class Hub:
                 "rooms": self.db.rooms(),
                 "icons": self.db.icons(),
                 "shapes": self.db.shapes(),
+                "wall_off": self.db.wall_off(),
             }
 
         layout = await self.hass.async_add_executor_job(read)
@@ -538,7 +595,7 @@ class Hub:
             if latest
             else None,
             "links": latest["links"] if latest else [],
-            "strangers": len(latest["scan"].get("strangers", [])) if latest else 0,
+            "unknown": protocol.unknown_of(latest["scan"], self.scanner.devices) if latest else [],
             "status": self.status(),
         }
 
@@ -561,4 +618,5 @@ class Hub:
             "failure": self.failed_since_scan,
             "next_run": self.next_run.isoformat() if self.next_run else None,
             "offline": self.offline,
+            "network": self.health.status(),
         }

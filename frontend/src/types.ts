@@ -27,6 +27,7 @@ export interface Settings {
   lqi_good: number;
   scan_timeout_min: number;
   everyone_can_view: boolean;
+  quiet_min: number;
   auto_place: boolean;
   z2m_url: string;
 }
@@ -104,6 +105,18 @@ export interface Device {
   answered: boolean | null;
   best: number | null;
   links: number;
+  /** The user says that people switch it off at the wall. */
+  wall_off?: boolean;
+}
+
+/** A device that routers hear and Zigbee2MQTT does not know. */
+export interface Unknown {
+  ieee: string;
+  /** null: a scan of an older version does not say. */
+  router: boolean | null;
+  maker: string | null;
+  /** Best first. */
+  heard: { ieee: string; lqi: number }[];
 }
 
 /** ab: how well a hears b. ba: how well b hears a. null: that side gave no reading. */
@@ -163,6 +176,62 @@ export interface Status {
   failure: Failure | null;
   next_run: string | null;
   offline: number;
+  network: Network;
+}
+
+export interface Network {
+  /** null while there is nothing to judge. */
+  problem: boolean | null;
+  cause: "quiet" | "zigbee2mqtt" | "broker" | null;
+  since: number | null;
+  /** So many seconds without any message count as down. */
+  limit: number;
+}
+
+/** Times here are seconds since 1970. */
+export interface Slot {
+  start: number;
+  end: number;
+  down: number;
+  watched: number;
+}
+
+export interface HealthData {
+  now: number;
+  watched: number;
+  network: Network;
+  strips: Record<"day" | "week" | "month" | "quarter", Slot[]>;
+  outages: { start: number; end: number | null; cause: string }[];
+  /** Zigbee2MQTT's own count, or what came over MQTT. */
+  source: "messages" | "heard";
+  talk: { ieee: string; messages: number }[];
+  commands: { ieee: string; commands: number; failed: number; answered: number; slow: number; answer_ms: number | null }[];
+  hours: { at: number; messages: number | null; commands: number; failed: number; answered: number; answer_ms: number }[];
+  drops: { ieee: string; last: number; days: number[] }[];
+}
+
+export interface MarkSide {
+  watched: number;
+  down: number;
+  per_hour: number | null;
+  failed: number | null;
+  answer_ms: number | null;
+  slow: number | null;
+  drops: number | null;
+  scans: number;
+  weak_devices: number | null;
+  silent_routers: number | null;
+}
+
+export interface Mark {
+  id: number;
+  at: number;
+  text: string;
+  from: number;
+  until: number;
+  enough: number;
+  before: MarkSide;
+  after: MarkSide;
 }
 
 export interface Overview {
@@ -174,7 +243,7 @@ export interface Overview {
   areas: { id: string; name: string }[];
   scan: ScanHead | null;
   links?: Link[];
-  strangers: number;
+  unknown: Unknown[];
   status: Status;
 }
 

@@ -14,6 +14,8 @@ from collections.abc import Iterable, Mapping
 import re
 from typing import Any
 
+from .makers import maker_of
+
 IEEE = re.compile(r"^0x[0-9a-f]{16}$")
 COORDINATOR, ROUTER, END_DEVICE = "Coordinator", "Router", "EndDevice"
 TYPES = (COORDINATOR, ROUTER, END_DEVICE)
@@ -68,6 +70,7 @@ def parse_networkmap(value: Any) -> dict[str, Any]:
 
     readings: dict[tuple[str, str], dict[str, Any]] = {}
     strangers: set[str] = set()
+    unknown: list[dict[str, Any]] = []
     for raw in value.get("links") or []:
         if not isinstance(raw, dict):
             continue
@@ -78,6 +81,9 @@ def parse_networkmap(value: Any) -> dict[str, Any]:
             continue
         if asked not in nodes or heard not in nodes:
             strangers.add(heard if heard not in nodes else asked)
+            if asked in nodes:
+                kind = raw.get("deviceType")
+                unknown.append({"ieee": heard, "by": asked, "lqi": lqi, "router": kind == 1 if kind in (0, 1, 2) else None})
             continue
         routes = raw.get("routes")
         reading = {
@@ -102,7 +108,22 @@ def parse_networkmap(value: Any) -> dict[str, Any]:
         "nodes": nodes,
         "readings": list(readings.values()),
         "strangers": sorted(strangers)[:200],
+        # Who hears them, for a guess at where they are. Scans before version 0.1.0 do not have it.
+        "unknown": sorted(unknown, key=lambda row: -row["lqi"])[:1000],
     }
+
+
+def unknown_of(scan: Mapping[str, Any], known: Iterable[str]) -> list[dict[str, Any]]:
+    """The devices routers hear and Zigbee2MQTT does not know, best heard first."""
+    skip = set(known)
+    found = {ieee: {"ieee": ieee, "router": None, "maker": maker_of(ieee), "heard": []} for ieee in scan.get("strangers", []) if ieee not in skip}
+    for row in scan.get("unknown", []):
+        if (device := found.get(row["ieee"])) is None:
+            continue
+        device["router"] = row["router"] if device["router"] is None else device["router"] or bool(row["router"])
+        if all(other["ieee"] != row["by"] for other in device["heard"]):
+            device["heard"].append({"ieee": row["by"], "lqi": row["lqi"]})
+    return sorted(found.values(), key=lambda device: (-max((row["lqi"] for row in device["heard"]), default=-1), device["ieee"]))
 
 
 def answered(node: Mapping[str, Any]) -> bool | None:

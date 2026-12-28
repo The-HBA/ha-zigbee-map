@@ -15,7 +15,7 @@ from .const import DOMAIN
 from .hub import Hub, MapEntry
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
 PANEL_URL: HassKey[str] = HassKey(f"{DOMAIN}_panel_url")
 
 

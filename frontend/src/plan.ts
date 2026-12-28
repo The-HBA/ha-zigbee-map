@@ -1,6 +1,7 @@
 /**
  * The floor plan with devices and links. It only draws and reports what the user does:
  * `pick` {ieee|null}, `pick-link` {a, b}, `move` {ieee, x, y}, `tap` {plan, pixel?}, `line` {from, to}.
+ * `pick-ghost` {id}: a mark for something unknown.
  * Drawing a room: `draft` {path, closed, node}, in metres; `pick-room` {id}.
  * Everything is drawn in screen pixels; devices are stored in metres.
  */
@@ -8,12 +9,13 @@ import { css, html, LitElement, nothing, svg, type PropertyValues } from "lit";
 import { mdiAlertCircle, mdiFitToPageOutline, mdiMinus, mdiPlus } from "@mdi/js";
 import { iconOf } from "./icons";
 import {
-  besideWall, box, canClose, clearOfWalls, corner, divided, findWalls, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, onWalls, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
+  besideWall, box, canClose, clearOfWalls, corner, divided, fit, floorBox, linkKey, linkValue, middleOf, mirrored, movedPath, onWalls, pathData, placeLabels, quality, scaleBar, snapped, straightened, toImage, toPlan, zoomed,
   type Direction, type View, type Wall,
 } from "./logic";
 import { shared } from "./styles";
 import type { Device, Floor, Link, Point, RoomNode, Settings } from "./types";
 import { fire, icon } from "./ui";
+import { wallsFor } from "./walls";
 
 /** rect and pen draw a room, shape changes the one that is drawn. */
 export type PlanMode = "look" | "place" | "line" | "tap" | "rect" | "pen" | "shape";
@@ -25,41 +27,28 @@ export interface RoomOnPlan {
   path: RoomNode[];
 }
 
+/** A picture of the estimated signal, laid on the plan. Lengths in metres. */
+export interface Layer {
+  url: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Something that is probably about here, in metres. */
+export interface Ghost {
+  id: string;
+  at: Point;
+  name: string;
+}
+
 const CLICK_PX = 6;
 /** How near a wall must be, on the screen, for a corner of a room to go onto it. */
 const WALL_PX = 14;
 /** The same for a device: from the edge of its mark, which stands this far off the wall. */
 const NEAR_PX = 6;
 const GAP_PX = 1.5;
-/** The picture is made this small to look for its walls: enough for them, and quick on a phone. */
-const LOOK_PX = 1600;
-
-/** The walls of the last picture. The page draws the plan anew with every tab. */
-let known: { image: string; walls: Promise<Wall[]> } | null = null;
-
-async function wallsOf(image: string): Promise<Wall[]> {
-  const picture = new Image();
-  picture.src = image;
-  await picture.decode();
-  const { naturalWidth: w, naturalHeight: h } = picture;
-  const scale = Math.min(1, LOOK_PX / Math.max(w, h));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(w * scale);
-  canvas.height = Math.round(h * scale);
-  const ink = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ink) return [];
-  ink.fillStyle = "#fff";
-  ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.drawImage(picture, 0, 0, canvas.width, canvas.height);
-  const { data } = ink.getImageData(0, 0, canvas.width, canvas.height);
-  const grey = new Uint8Array(data.length / 4);
-  for (let i = 0; i < grey.length; i++) grey[i] = 0.3 * data[4 * i] + 0.59 * data[4 * i + 1] + 0.11 * data[4 * i + 2];
-  const real = (n: number): number => n / scale;
-  return findWalls(grey, canvas.width, canvas.height).map((wall) => ({
-    way: wall.way, at: real(wall.at), from: real(wall.from), to: real(wall.to), half: real(wall.half),
-  }));
-}
-
 /** Half the size of a device's mark, on the screen. */
 function radiusOf(device: Device): number {
   if (device.type === "Coordinator") return 14;
@@ -81,6 +70,8 @@ export class PlanView extends LitElement {
     faded: { attribute: false },
     line: { attribute: false },
     marks: { attribute: false },
+    layer: { attribute: false },
+    ghosts: { attribute: false },
     names: { type: Boolean },
     dark: { type: Boolean },
     otherFloor: { attribute: false },
@@ -112,6 +103,8 @@ export class PlanView extends LitElement {
   line: { from: Point; to: Point } | null = null;
   /** Numbered spots, in pixels of the picture. */
   marks: Point[] = [];
+  layer: Layer | null = null;
+  ghosts: Ghost[] = [];
   names = true;
   dark = false;
   /** Devices whose best link goes to another floor: its quality. */
@@ -138,7 +131,7 @@ export class PlanView extends LitElement {
   private fitted: View = { k: 1, ox: 0, oy: 0 };
   private size: Point = [0, 0];
   private pointers = new Map<number, Point>();
-  private start: { at: Point; spot: Point; view: View; moved: boolean; ieee: string | null; link: string | null; end: "from" | "to" | null; room: string | null; grip: { kind: string; index: number } | null; draft: RoomNode[] } | null = null;
+  private start: { at: Point; spot: Point; view: View; moved: boolean; ieee: string | null; link: string | null; ghost: string | null; end: "from" | "to" | null; room: string | null; grip: { kind: string; index: number } | null; draft: RoomNode[] } | null = null;
   private watcher = new ResizeObserver(() => this.resized());
   private ink: CanvasRenderingContext2D | null = null;
   /** Alt is held: nothing snaps. */
@@ -166,6 +159,14 @@ export class PlanView extends LitElement {
       .take { fill: transparent; cursor: grab; }
       text.roomn { font-size: 12px; font-weight: 600; opacity: 0.85; }
       img { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; max-width: none; }
+      img.layer { opacity: 0.55; }
+      .ghost { cursor: pointer; }
+      .ghost:focus { outline: none; }
+      .ghost:focus-visible circle { stroke: var(--primary-color); }
+      .ghost circle { fill: var(--bg); stroke: var(--warning-color, #ffa600); stroke-width: 2; stroke-dasharray: 4 3; }
+      .ghost circle.wide { fill: color-mix(in srgb, var(--warning-color, #ffa600) 12%, transparent); stroke-width: 1; }
+      .ghost.on circle { stroke-width: 3; }
+      .ghost text { font-size: 14px; font-weight: 700; stroke: none; }
       img.dark { filter: invert(0.89) hue-rotate(180deg); }
       svg.map { position: absolute; inset: 0; width: 100%; height: 100%; }
       .link { stroke-width: 2; fill: none; stroke-linecap: butt; }
@@ -264,12 +265,9 @@ export class PlanView extends LitElement {
 
   private async lookForWalls(): Promise<void> {
     const { image } = this;
-    if (known?.image !== image) {
-      this.walls = [];
-      if (!image) return;
-      known = { image, walls: wallsOf(image).catch(() => []) }; // without walls nothing snaps to them
-    }
-    const walls = await known!.walls;
+    this.walls = [];
+    if (!image) return;
+    const walls = await wallsFor(image);
     if (this.image === image) this.walls = walls;
   }
 
@@ -352,6 +350,7 @@ export class PlanView extends LitElement {
       moved: false,
       ieee,
       link: data("data-link"),
+      ghost: data("data-ghost"),
       end: data("data-end") as "from" | "to" | null,
       room: data("data-room"),
       grip: this.drawing ? this.gripAt(at) ?? (data("data-draft") ? { kind: "all", index: 0 } : null) : null,
@@ -562,6 +561,7 @@ export class PlanView extends LitElement {
     if (this.mode === "tap") fire(this, "tap", { plan, pixel: toImage(this.floor, plan) });
     else if (start.ieee) fire(this, "pick", { ieee: start.ieee });
     else if (this.mode === "place") fire(this, "tap", { plan: this.free ? plan : this.toWall(plan) });
+    else if (start.ghost) fire(this, "pick-ghost", { id: start.ghost });
     else if (start.link) fire(this, "pick-link", { key: start.link });
     else if (start.room) fire(this, "pick-room", { id: start.room });
     else fire(this, "pick", { ieee: null });
@@ -614,6 +614,16 @@ export class PlanView extends LitElement {
       }
     }
     return result;
+  }
+
+  /** The nearest free spot for a mark that is only about here. */
+  private beside([x, y]: Point, taken: Point[]): Point {
+    for (const away of [0, 16, 30, 44, 58])
+      for (let k = 0; k < (away ? 8 : 1); k++) {
+        const at: Point = [x + away * Math.cos((k * Math.PI) / 4), y - away * Math.sin((k * Math.PI) / 4)];
+        if (taken.every((t) => Math.hypot(t[0] - at[0], t[1] - at[1]) > 32)) return at;
+      }
+    return [x, y];
   }
 
   private drawDevice(device: Device, [x, y]: Point, label: boolean) {
@@ -729,6 +739,10 @@ export class PlanView extends LitElement {
         ? html`<img class=${this.dark ? "dark" : ""} src=${this.image} alt="" width=${floor.width} height=${floor.height ?? 0} draggable="false"
             style="transform:matrix(${c},${s},${-s},${c},${view.k * floor.tx + view.ox},${view.k * floor.ty + view.oy})" />`
         : nothing}
+      ${this.layer
+        ? html`<img class="layer" src=${this.layer.url} alt="" draggable="false"
+            style="width:${view.k * this.layer.width}px;height:${view.k * this.layer.height}px;transform:translate(${view.k * this.layer.left + view.ox}px,${view.k * this.layer.top + view.oy}px)" />`
+        : nothing}
       <svg class="map ${this.mode}" role="group" aria-label=${`Floor plan of ${floor.name}`}
         @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.up} @pointerleave=${() => (this.cursor = null)}>
         <rect width="100%" height="100%" fill="transparent"></rect>
@@ -744,6 +758,12 @@ export class PlanView extends LitElement {
             <line class="link stroke-${quality(value, this.settings)} ${strong ? "strong" : this.doubtful.has(key) ? "doubt" : ""}" x1=${x1} y1=${y1} x2=${x2} y2=${y2}></line>
             ${this.mode === "look" ? svg`<line class="hit" data-link=${key} x1=${x1} y1=${y1} x2=${x2} y2=${y2}></line>` : nothing}
           </g>`;
+        })}
+        ${this.ghosts.map((ghost) => {
+          const [x, y] = this.beside(this.screen(ghost.at), [...places.values()]);
+          return svg`<g class="ghost ${ghost.id === this.selected ? "on" : ""}" data-ghost=${ghost.id} role="button" tabindex="0" aria-label=${`${ghost.name}, probably about here`}
+              transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" @keydown=${(e: KeyboardEvent) => e.key === "Enter" && fire(this, "pick-ghost", { id: ghost.id })}>
+            <circle class="wide" r=${Math.max(18, view.k * 1.5).toFixed(1)}></circle><circle r="10"></circle><text y="5">?</text></g>`;
         })}
         ${this.devices.map((d) => (places.has(d.ieee) ? this.drawDevice(d, places.get(d.ieee)!, labels.has(d.ieee)) : nothing))}
         ${values.map((v) => svg`<text class="val" x=${v.x} y=${v.y}>${v.value}</text>`)}

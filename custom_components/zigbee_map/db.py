@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import json
 from math import isfinite
 from pathlib import Path
@@ -22,9 +22,13 @@ from . import geometry, protocol, shapes
 from .const import MAX_FLOORS, UNSCALED_WIDTH_M
 from .kinds import KINDS
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_FAILURES = 100
 MAX_SHAPES = 500
+MAX_MARKS = 200
+MAX_EVENTS = 50_000
+#: The numbers of every device and hour, and the times the network was up or down.
+KEEP_HOURS_DAYS, KEEP_HEALTH_DAYS = 60, 730
 #: A scan of 300 devices takes well under 2 MB unpacked.
 MAX_SCAN_BYTES = 32 * 1024 * 1024
 
@@ -62,7 +66,20 @@ CREATE TABLE shapes (
 );
 CREATE TABLE rooms (ieee TEXT PRIMARY KEY, area TEXT NOT NULL) WITHOUT ROWID;
 """
-TABLES = {"meta", "scans", "failures", "day_devices", "day_links", "floors", "positions", "off_plan", "shapes", "rooms"}
+#: Version 2: the health of the network. Times are seconds since 1970, hours are hours since 1970.
+SCHEMA_2 = """
+CREATE TABLE device_hours (
+  hour INTEGER NOT NULL, ieee INTEGER NOT NULL, messages INTEGER NOT NULL, heard INTEGER NOT NULL, commands INTEGER NOT NULL,
+  failed INTEGER NOT NULL, answered INTEGER NOT NULL, answer_ms INTEGER NOT NULL, slow INTEGER NOT NULL, PRIMARY KEY (hour, ieee)
+) WITHOUT ROWID;
+CREATE TABLE network_hours (hour INTEGER PRIMARY KEY, watched INTEGER NOT NULL, heard INTEGER NOT NULL);
+CREATE TABLE outages (start INTEGER PRIMARY KEY, end INTEGER, cause TEXT NOT NULL);
+CREATE TABLE events (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ieee INTEGER NOT NULL, kind TEXT NOT NULL);
+CREATE TABLE marks (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, text TEXT NOT NULL);
+"""
+TABLES_1 = {"meta", "scans", "failures", "day_devices", "day_links", "floors", "positions", "off_plan", "shapes", "rooms"}
+TABLES_2 = {"device_hours", "network_hours", "outages", "events", "marks"}
+TABLES = TABLES_1 | TABLES_2
 
 
 class NotFound(LookupError):
@@ -91,8 +108,8 @@ def unpack(blob: bytes) -> dict[str, Any]:
     return json.loads(data)
 
 
-def _columns(con: sqlite3.Connection) -> dict[str, list[tuple[Any, ...]]]:
-    return {table: [tuple(row) for row in con.execute(f"PRAGMA table_info({table})")] for table in sorted(TABLES)}
+def _columns(con: sqlite3.Connection, tables: set[str]) -> dict[str, list[tuple[Any, ...]]]:
+    return {table: [tuple(row) for row in con.execute(f"PRAGMA table_info({table})")] for table in sorted(tables)}
 
 
 def _check_scans(con: sqlite3.Connection) -> None:
@@ -117,11 +134,20 @@ def _check_shapes(con: sqlite3.Connection) -> None:
                     raise ValueError("a room in the file is damaged")
 
 
-def _expected_columns() -> dict[str, list[tuple[Any, ...]]]:
+def _check_health(con: sqlite3.Connection) -> None:
+    """SQLite takes a text in a column for numbers; the sums over it would fail later."""
+    for table in sorted(TABLES_2):
+        for _cid, name, kind, *_rest in con.execute(f"PRAGMA table_info({table})").fetchall():
+            allowed = "('integer')" if kind == "INTEGER" and (table, name) != ("outages", "end") else "('integer', 'null')" if kind == "INTEGER" else "('text')"
+            if con.execute(f'SELECT 1 FROM {table} WHERE typeof("{name}") NOT IN {allowed} LIMIT 1').fetchone():
+                raise ValueError("the health history in the file is damaged")
+
+
+def _expected_columns(tables: set[str]) -> dict[str, list[tuple[Any, ...]]]:
     con = sqlite3.connect(":memory:")
     try:
-        con.executescript(SCHEMA)
-        return _columns(con)
+        con.executescript(SCHEMA + SCHEMA_2)
+        return _columns(con, tables)
     finally:
         con.close()
 
@@ -136,10 +162,12 @@ def check_file(path: Path) -> None:
                 "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             ).fetchall()
             sound = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            columns = _columns(con)
-            if columns == _expected_columns():
+            wanted = TABLES if version >= 2 else TABLES_1
+            if _columns(con, wanted) == _expected_columns(wanted):
                 _check_scans(con)
                 _check_shapes(con)
+                if version >= 2:
+                    _check_health(con)
             else:
                 sound = False
         finally:
@@ -150,7 +178,7 @@ def check_file(path: Path) -> None:
         raise ValueError("the file was made by a newer version of Zigbee Map")
     tables = {name for kind, name in objects if kind == "table"}
     others = {(kind, name) for kind, name in objects if kind != "table"} - {("index", "scans_at")}
-    if version < 1 or tables != TABLES or others or not sound:
+    if version < 1 or tables != wanted or others or not sound:
         raise ValueError("the file holds no valid map data")
 
 
@@ -177,7 +205,9 @@ class Database:
                 con.close()
                 raise RuntimeError("map.db was made by a newer version of Zigbee Map")
             if version == 0:
-                con.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+                con.executescript(f"BEGIN; {SCHEMA} {SCHEMA_2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+            elif version == 1:  # only new tables: nothing of the old ones changes
+                con.executescript(f"BEGIN; {SCHEMA_2} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
             self._con = con
 
     def close(self) -> None:
@@ -315,6 +345,12 @@ class Database:
                 "DELETE FROM failures WHERE id NOT IN (SELECT id FROM failures ORDER BY id DESC LIMIT ?)",
                 (MAX_FAILURES,),
             )
+            now = int(datetime.fromisoformat(today).replace(tzinfo=UTC).timestamp())
+            con.execute("DELETE FROM device_hours WHERE hour < ?", (now // 3600 - KEEP_HOURS_DAYS * 24,))
+            old = now - KEEP_HEALTH_DAYS * 86400
+            con.execute("DELETE FROM network_hours WHERE hour < ?", (old // 3600,))
+            con.execute("DELETE FROM outages WHERE end IS NOT NULL AND end < ?", (old,))
+            con.execute("DELETE FROM events WHERE at < ? OR id <= (SELECT max(id) FROM events) - ?", (old, MAX_EVENTS))
 
     @staticmethod
     def _head(row: sqlite3.Row) -> dict[str, Any]:
@@ -454,6 +490,97 @@ class Database:
                 "days": days["n"],
                 "database_bytes": size,
             }
+
+    # ------------------------------------------------------------------ health
+
+    def add_health(
+        self,
+        devices: Iterable[tuple[int, str, list[int]]],
+        hours: Iterable[tuple[int, int, int]],
+        events: Iterable[tuple[int, str, str]],
+        outages: Iterable[tuple[int, int | None, str]],
+    ) -> None:
+        """Add what was counted since the last time (see health.py)."""
+        with self._write() as con:
+            con.executemany(
+                """INSERT INTO device_hours VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (hour, ieee) DO UPDATE SET
+                messages = messages + excluded.messages, heard = heard + excluded.heard, commands = commands + excluded.commands,
+                failed = failed + excluded.failed, answered = answered + excluded.answered,
+                answer_ms = answer_ms + excluded.answer_ms, slow = slow + excluded.slow""",
+                [(hour, _number(ieee), *counts) for hour, ieee, counts in devices],
+            )
+            con.executemany(
+                """INSERT INTO network_hours VALUES (?,?,?) ON CONFLICT (hour) DO UPDATE SET
+                watched = min(3600, watched + excluded.watched), heard = heard + excluded.heard""",
+                list(hours),
+            )
+            con.executemany("INSERT INTO events (at, ieee, kind) VALUES (?,?,?)", [(at, _number(ieee), kind) for at, ieee, kind in events])
+            con.executemany("INSERT OR REPLACE INTO outages VALUES (?,?,?)", list(outages))
+
+    def open_outage(self) -> dict[str, Any] | None:
+        row = self._one("SELECT start, cause FROM outages WHERE end IS NULL ORDER BY start DESC LIMIT 1")
+        return dict(row) if row else None
+
+    def close_outages(self) -> None:
+        """End those that nobody saw the end of: they came with an import."""
+        with self._write() as con:
+            con.execute("UPDATE outages SET end = start WHERE end IS NULL")
+
+    def outages(self, since: int) -> list[dict[str, Any]]:
+        """Newest first, the one that is still going on included."""
+        return [dict(row) for row in self._all("SELECT * FROM outages WHERE end IS NULL OR end >= ? ORDER BY start DESC", since)]
+
+    def network_hours(self, since_hour: int) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._all("SELECT * FROM network_hours WHERE hour >= ? ORDER BY hour", since_hour)]
+
+    def device_hours(self, since_hour: int, until_hour: int | None = None) -> list[dict[str, Any]]:
+        """The sums of each device, from an hour up to and without another."""
+        sums = ", ".join(f"sum({key}) AS {key}" for key in ("messages", "heard", "commands", "failed", "answered", "answer_ms", "slow"))
+        rows = self._all(
+            f"SELECT ieee, {sums} FROM device_hours WHERE hour >= ? AND hour < ? GROUP BY ieee", since_hour, until_hour or 2**40
+        )
+        return [dict(row) | {"ieee": _ieee(row["ieee"])} for row in rows]
+
+    def summaries(self, since: int, until: int) -> list[dict[str, Any]]:
+        """The numbers of the scans made in a span of time."""
+        first, last = (datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds") for at in (since, until))
+        return [json.loads(row["summary"]) for row in self._all("SELECT summary FROM scans WHERE at >= ? AND at < ?", first, last)]
+
+    def hour_totals(self, since_hour: int) -> list[dict[str, Any]]:
+        """The sums of all devices, hour by hour."""
+        sums = ", ".join(f"sum({key}) AS {key}" for key in ("messages", "heard", "commands", "failed", "answered", "answer_ms", "slow"))
+        return [dict(row) for row in self._all(f"SELECT hour, {sums} FROM device_hours WHERE hour >= ? GROUP BY hour ORDER BY hour", since_hour)]
+
+    def events(self, since: int) -> list[dict[str, Any]]:
+        return [
+            {"at": row["at"], "ieee": _ieee(row["ieee"]), "kind": row["kind"]}
+            for row in self._all("SELECT at, ieee, kind FROM events WHERE at >= ? ORDER BY at, id", since)
+        ]
+
+    def marks(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._all("SELECT * FROM marks ORDER BY at DESC, id DESC")]
+
+    def add_mark(self, at: int, text: str) -> int:
+        with self._write() as con:
+            if con.execute("SELECT count(*) FROM marks").fetchone()[0] >= MAX_MARKS:
+                raise ValueError(f"there can be at most {MAX_MARKS} marks")
+            mark = con.execute("INSERT INTO marks (at, text) VALUES (?,?)", (at, text)).lastrowid
+        assert mark is not None
+        return mark
+
+    def delete_mark(self, mark: int) -> None:
+        with self._write() as con:
+            con.execute("DELETE FROM marks WHERE id = ?", (mark,))
+
+    def wall_off(self) -> list[str]:
+        """Routers the user marked: people switch them off at the wall."""
+        stored = self.get_meta("wall_off")
+        return [ieee for ieee in stored if protocol.ieee_of(ieee)] if isinstance(stored, list) else []
+
+    def set_wall_off(self, ieee: str, off: bool) -> None:
+        with self._lock:
+            rest = [other for other in self.wall_off() if other != ieee]
+            self.set_meta("wall_off", [*rest, ieee] if off else rest)
 
     # ------------------------------------------------------------------ floors
 

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from homeassistant.components.frontend import DATA_EXTRA_JS_URL_ES5, DATA_EXTRA_MODULE_URL, UrlManager
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from PIL import Image
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_mqtt_message
@@ -40,6 +41,13 @@ def frontend_stand_in(hass: HomeAssistant, tmp_path: Any) -> None:
 def no_mqtt_housekeeping() -> Iterator[None]:
     """The fake MQTT client never disconnects, so its own timer would outlive every test."""
     with patch("homeassistant.components.mqtt.client.MQTT._async_start_misc_periodic"):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def time_passes_with_the_clock() -> Iterator[None]:
+    """A test that moves the clock means that time passed. Setting the clock has its own tests."""
+    with patch("custom_components.zigbee_map.health._passed", side_effect=lambda: dt_util.utcnow().timestamp()):
         yield
 
 

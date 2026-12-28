@@ -8,6 +8,50 @@ export const HELP = {
     title: "Signal (LQI)",
     text: "Link quality from 0 to 255, higher is better. It jumps by 10 to 20 on its own. Makers measure it differently, so compare a device with its own past rather than with another maker's device.",
   },
+  uptime: {
+    title: "Is the network up?",
+    text: "Up means that devices are heard. Down: no device at all was heard for much longer than usual here, or Zigbee2MQTT or the MQTT broker was away. Grey: Home Assistant was not running, so nobody watched. One missing device does not count.",
+  },
+  quiet: {
+    title: "Network alarm",
+    text: "When no device at all is heard for this long, the network counts as down and the entity Network down switches on. Use it in an automation to get a message. Automatic learns from your home: three times the longest normal silence of the last two weeks, at least 10 minutes.",
+  },
+  talk: {
+    title: "Most talkative devices",
+    text: "Every message takes time on the air, once for each router it passes. A few messages a minute are normal. A device that sends one every second slows down the others near it. Zigbee2MQTT counts them; a filter there hides messages from Home Assistant, but the device still sends them.",
+  },
+  answer: {
+    title: "Answer time",
+    text: "From the command to the first message of the device after it. Under half a second is normal. Battery devices are left out, because they sleep. A failed command is one that Zigbee2MQTT gave up on.",
+  },
+  drops: {
+    title: "Devices that drop out",
+    text: "How often Zigbee2MQTT called a device offline, or the device left the network, on each of the last 14 days. Times when the whole network was down are left out.",
+  },
+  matter: {
+    title: "If a router goes away",
+    text: "From the links of the last scan. Battery devices: only this router lists them, so they must look for another. Cut off: routers without another known link on the way to the coordinator. A router with nothing listed here can go without harm.",
+  },
+  wall: {
+    title: "Switched off at the wall",
+    text: "Mark a lamp or plug here when people switch off its power. Then this page does not count on it as a router: not for the signal areas, and it warns when others depend on it. Nothing is sent to the device.",
+  },
+  unknown: {
+    title: "Unknown devices",
+    text: "Routers list these as neighbours, but Zigbee2MQTT does not know them. Often a device that was deleted there and still has power. A router among them can still carry messages of your other devices. The place on the plan is a guess from how well each router hears it. The maker is often that of the radio chip.",
+  },
+  signal: {
+    title: "Signal areas",
+    text: "An estimate of the link a device would get in each spot, not a measurement. It is learned from your own links: how much signal is lost per metre and per wall of the picture. Near placed devices it follows what they really have. Only routers on this floor count, without those that are off or marked as switched off at the wall.",
+  },
+  place: {
+    title: "A place for a new router",
+    text: "An estimate. Spots at a wall that have a fair or good link to a router you have, sorted by how much the devices nearby would gain. Any mains device that passes messages on will do, such as a smart plug. Try it there, scan again, and compare.",
+  },
+  marks: {
+    title: "Before and after",
+    text: "Set a mark when you change something: a new router, another channel, a device taken away. The same numbers are then shown for up to 7 days before and after it, but not across another mark. At least 6 hours on both sides are needed.",
+  },
   direction: {
     title: "Which direction counts",
     text: "Two devices rarely hear each other equally well. A link is as good as its worse side, so the map shows the weaker direction. Choose Stronger to see the better side.",

@@ -26,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "lqi_good": 100,  # from: good
     "scan_timeout_min": 15,
     "everyone_can_view": False,
+    "quiet_min": 0,  # minutes without any message until the network counts as down; 0: learned from this home
     "auto_place": True,  # a new device goes into its drawn room
     "z2m_url": "",
 }
@@ -67,6 +68,7 @@ FIELDS: dict[str, Any] = {
     "lqi_good": _whole(2, 255),
     "scan_timeout_min": _whole(2, 120),
     "everyone_can_view": bool,
+    "quiet_min": _whole(0, 24 * 60),
     "auto_place": bool,
     "z2m_url": _url,
 }

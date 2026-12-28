@@ -8,9 +8,12 @@ import { Area } from "./area";
 import type { ChartPoint } from "./chart";
 import {
   ago, claims, doubtful, filterOn, linkKey, linksToShow, linkValue, matches, metres, metresBetween, neighbours, NO_FILTER, plural, problem, quality,
-  roomOf, roomsOn, type Filter, type LinkFilter,
+  roomOf, roomsOn, toImage, type Filter, type LinkFilter,
 } from "./logic";
-import type { PlanView } from "./plan";
+import { lossOf, weightOf } from "./health";
+import type { Ghost, PlanView } from "./plan";
+import { shares } from "./signal";
+import { basis, coloursOf, layerOf, placesList, unknownTitle } from "./signal-view";
 import { shared } from "./styles";
 import type { Device, Link, NextRouters, TrendDay } from "./types";
 import { errorText, fire, group, help, icon, note, seg, select, swatch, toast, toggle } from "./ui";
@@ -47,12 +50,17 @@ export class MapArea extends Area {
       :host([narrow]) .work { display: flex; flex-direction: column; }
       zmap-plan { height: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: var(--r); }
       :host([narrow]) zmap-plan { flex: none; min-height: 240px; }
-      :host([narrow]) .tools { flex-wrap: nowrap; }
+      .tools > span { display: inline-flex; min-width: 0; }
+      :host([narrow]) .tools:has(> .layer) { flex-wrap: wrap; }
+      :host([narrow]) .tools:not(:has(> .layer)) { flex-wrap: nowrap; }
+      :host([narrow]) .tools > .layer { order: 1; flex-basis: 100%; }
       :host([narrow]) .tools > .seg { flex: 0 1 auto; }
       :host([narrow]) .tools .btn { padding: 0 11px; }
       .stage { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
       .stage zmap-plan { flex: 1; }
       .legend { display: flex; gap: 6px 16px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--t2); }
+      .ramp { display: inline-flex; align-items: center; gap: 6px; }
+      .ramp i { width: 90px; height: 10px; border-radius: 5px; opacity: 0.75; background: linear-gradient(90deg, var(--q-weak), var(--q-fair), var(--q-good)); }
       .legend .q { gap: 5px; }
       .side { overflow-y: auto; min-width: 0; scrollbar-width: thin; }
       :host([narrow]) .side { overflow: visible; }
@@ -110,6 +118,14 @@ export class MapArea extends Area {
     }));
   }
 
+  /** Called by the page for an unknown device. */
+  chooseGhost(ieee: string): void {
+    const at = this.store.whereabouts().get(ieee);
+    if (at) this.store.keep({ floor: at.floor, unknown: true });
+    this.selectedLink = null;
+    this.selected = ieee;
+  }
+
   private get links(): Link[] {
     return this.store.old?.links ?? this.store.links;
   }
@@ -156,7 +172,7 @@ export class MapArea extends Area {
     const here = devices.filter((d) => d.position?.floor === floor.id);
     const faded = new Set(devices.filter((d) => !matches(d, this.filter, settings)).map((d) => d.ieee));
     if (this.selected) {
-      const near = new Set(neighbours(this.selected, this.links).map((n) => n.ieee));
+      const near = new Set([...neighbours(this.selected, this.links).map((n) => n.ieee), ...(this.data.unknown.find((u) => u.ieee === this.selected)?.heard ?? []).map((h) => h.ieee)]);
       for (const d of devices) if (d.ieee !== this.selected && !near.has(d.ieee)) faded.add(d.ieee);
       faded.delete(this.selected);
     }
@@ -164,11 +180,20 @@ export class MapArea extends Area {
     const shown = linksToShow(this.links, prefs.links, this.selected, settings, prefs.direction, battery);
     if (this.selectedLink && !shown.some((l) => linkKey(l) === this.selectedLink))
       shown.push(...this.links.filter((l) => linkKey(l) === this.selectedLink));
+    const signal = prefs.layer === "signal" && !old;
+    const estimate = signal ? this.store.fields() : null;
+    const field = estimate?.fields.get(floor.id);
+    const area = field ? this.store.areas(field) : null;
+    const places = field ? this.store.newPlaces(field) : [];
+    const ghosts: Ghost[] = !old && (prefs.unknown || this.data.unknown.some((u) => u.ieee === this.selected))
+      ? [...this.store.whereabouts()].filter(([, spot]) => spot.floor === floor.id).map(([id, { at }]) => ({ id, at, name: "Unknown device" }))
+      : [];
     const unplaced = devices.filter((d) => !d.position && d.joined !== false).length;
 
     return html`
       <div class="tools">
         ${floors.length > 1 ? seg("Floor", floors.map((f) => [f.id, f.name] as const), floor.id, (id) => this.store.keep({ floor: id })) : nothing}
+        <span class=${floors.length > 1 ? "layer" : ""}>${seg("On the plan", [["links", "Links"], ["signal", "Signal"]] as const, prefs.layer, (layer) => { if (layer === "signal" && this.store.old) this.store.old = null; this.store.keep({ layer }); })}</span>
         <span class="grow"></span>
         <button class="btn ${filterOn(this.filter) ? "on" : ""}" aria-label="Filter" aria-expanded=${this.panel === "filter"} @click=${() => (this.panel = this.panel === "filter" ? "" : "filter")}>
           ${icon(mdiFilterVariant, 18)}${this.narrow ? nothing : "Filter"}</button>
@@ -185,22 +210,25 @@ export class MapArea extends Area {
       <div class="work">
         <div class="stage">
           <zmap-plan style=${this.planStyle(floor)}
-            .floor=${floor} .image=${this.imageOf(floor)} .devices=${here} .links=${shown} .settings=${settings}
+            .floor=${floor} .image=${this.imageOf(floor)} .devices=${here} .links=${signal && !this.selected && !this.selectedLink ? [] : shown} .settings=${settings}
             .direction=${prefs.direction} .selected=${this.selected} .selectedLink=${this.selectedLink} .faded=${faded}
             .names=${prefs.names} .dark=${this.store.darkTheme && prefs.dark} .otherFloor=${this.elsewhere(here)}
-            .doubtful=${doubtful(this.links, battery)}
+            .doubtful=${doubtful(this.links, battery)} .ghosts=${ghosts}
+            .layer=${area ? layerOf(area, settings, coloursOf(this)) : null} .marks=${places.map((p) => toImage(floor, p.at))}
+            @pick-ghost=${(e: CustomEvent<{ id: string }>) => { this.selected = e.detail.id === this.selected ? null : e.detail.id; this.selectedLink = null; }}
             @pick=${(e: CustomEvent<{ ieee: string | null }>) => { this.selected = e.detail.ieee === this.selected ? null : e.detail.ieee; this.selectedLink = null; }}
             @pick-link=${(e: CustomEvent<{ key: string }>) => { this.selectedLink = e.detail.key; this.selected = null; }}
           ></zmap-plan>
           <div class="legend">
-            ${swatch("good", `Good, ${settings.lqi_good} and up`)}${swatch("fair", "Fair")}${swatch("weak", `Weak, under ${settings.lqi_weak}`)}
-            ${help("links")}
+            ${signal
+              ? html`<span class="ramp"><span>Weak</span><i></i><span>Good</span></span><span>Estimate</span>${places.length ? html`<span>${places.length === 1 ? "1" : `1 to ${places.length}`}: a place for a new router</span>` : nothing}${help("signal")}`
+              : html`${swatch("good", `Good, ${settings.lqi_good} and up`)}${swatch("fair", "Fair")}${swatch("weak", `Weak, under ${settings.lqi_weak}`)}${help("links")}`}
             ${unplaced && this.store.admin
               ? html`<button class="btn" style="margin-left:auto" @click=${() => fire(this, "zmap-go", { area: "edit" })}>${icon(mdiMapMarkerPlusOutline, 18)}${plural(unplaced, "device")} not on the plan</button>`
               : unplaced ? html`<span style="margin-left:auto">${plural(unplaced, "device")} not on the plan</span>` : nothing}
           </div>
         </div>
-        <div class="side">${this.selected ? this.deviceCard(devices) : this.selectedLink ? this.linkCard(devices) : this.networkCard(devices)}</div>
+        <div class="side">${this.selected ? this.deviceCard(devices) : this.selectedLink ? this.linkCard(devices) : signal ? this.signalCard() : this.networkCard(devices)}</div>
       </div>`;
   }
 
@@ -251,6 +279,7 @@ export class MapArea extends Area {
       <div class="row under"><span class="lb"><span class="t">Direction ${help("direction")}</span></span><span class="ct">
         ${seg("Direction", [["weaker", "Weaker"], ["stronger", "Stronger"]] as const, prefs.direction, (direction) => this.store.keep({ direction }))}</span></div>
       <div class="row under tog"><span class="lb"><span class="t">Names</span></span><span class="ct">${toggle("Names", prefs.names, (names) => this.store.keep({ names }))}</span></div>
+      ${this.data.unknown.length ? html`<div class="row under tog"><span class="lb"><span class="t">Unknown devices ${help("unknown")}</span></span><span class="ct">${toggle("Unknown devices", prefs.unknown, (unknown) => this.store.keep({ unknown }))}</span></div>` : nothing}
       ${this.store.darkTheme ? html`<div class="row under tog"><span class="lb"><span class="t">Dark plan ${help("dark")}</span></span><span class="ct">${toggle("Dark plan", prefs.dark, (dark) => this.store.keep({ dark }))}</span></div>` : nothing}
     </div>`;
   }
@@ -273,7 +302,7 @@ export class MapArea extends Area {
         <div><b>${scan.summary.routers}</b><span>routers</span></div>
         <div><b>${scan.summary.links}</b><span>links ${help("links")}</span></div>
       </div>
-      ${this.data.strangers && !this.store.old ? html`<p class="sm muted" style="padding-bottom:8px">Routers also hear ${plural(this.data.strangers, "device")} that Zigbee2MQTT does not know, such as old entries or a neighbour's network.</p>` : nothing}`)}
+      ${this.data.unknown.length && !this.store.old ? html`<p class="sm muted" style="padding-bottom:8px">Routers also hear ${plural(this.data.unknown.length, "device")} that Zigbee2MQTT does not know. A question mark shows where one probably is. ${help("unknown")}</p>` : nothing}`)}
       ${group("Worth a look", look.length
         ? html`<div class="list">${look.map(({ device, why }) => html`<button class="item" @click=${() => this.choose(device.ieee)}>
             ${why.quality === "offline" || why.quality === "silent" ? html`<i class="dot ${why.quality}"></i>` : swatch(why.quality, "")}
@@ -281,8 +310,50 @@ export class MapArea extends Area {
         : html`<div class="note">${icon(mdiCheckCircleOutline, 18)}<span>Every device has a fair or good link.</span></div>`, { sub: look.length ? "Tap a device to see its links" : nothing })}`;
   }
 
+  private signalCard() {
+    const floor = this.floor!;
+    const estimate = this.store.fields();
+    const field = estimate?.fields.get(floor.id);
+    const area = field ? this.store.areas(field) : null;
+    if (!estimate || !area)
+      return group("Signal areas", html`<div class="empty">${!this.data.scan ? "This needs a scan." : !floor.scaled ? "This needs a scale. Set it under Edit plan, Floor plans." : estimate ? "This needs a router on this floor." : "Looking at the plan"}</div>`, { help: "signal" });
+    const part = shares(area, this.data.settings);
+    const places = this.store.newPlaces(field!);
+    return html`${group("Signal areas", html`<div class="numbers num">
+        <div><b>${part.good} %</b><span>${swatch("good")}</span></div><div><b>${part.fair} %</b><span>${swatch("fair")}</span></div><div><b>${part.weak} %</b><span>${swatch("weak")}</span></div>
+      </div>`, { help: "signal", sub: `An estimate. ${basis(estimate.model)}` })}
+      ${group("Where a new router would help", places.length ? placesList(this.store, floor, places) : html`<div class="note">${icon(mdiCheckCircleOutline, 18)}<span>No place on this floor would change much.</span></div>`, { help: "place", sub: "An estimate, the best first" })}`;
+  }
+
+  /** The card of a device Zigbee2MQTT does not know. */
+  private ghostCard() {
+    const one = this.data.unknown.find((u) => u.ieee === this.selected)!;
+    const at = this.store.whereabouts().get(one.ieee);
+    return html`<section class="grp">
+        <div class="head"><h3>Unknown device</h3><button class="ico" aria-label="Close" @click=${() => (this.selected = null)}>${icon(mdiClose, 20)}</button></div>
+        <div class="chips"><span class="chip">${unknownTitle(one)}</span></div>
+        <div class="kv"><span>Address</span><b class="num">${one.ieee}</b></div>
+        <p class="sm muted" style="padding:6px 0">${at ? `The place is a guess from ${plural(at.heard, "router")} on this floor. ` : ""}Zigbee2MQTT does not know this device, but your routers hear it, so it has power. Look for an old switch, plug or lamp near here. Pair it again, or take its power away. ${help("unknown")}</p>
+      </section>
+      ${group("Heard by", html`<div class="list">${one.heard.map((h) => html`<button class="item" @click=${() => this.choose(h.ieee)}><span class="im"><span class="in">${this.store.name(h.ieee)}</span></span>${this.cell(h.lqi)}</button>`)}</div>`)}`;
+  }
+
+  /** What others lose without this router, and whether people switch it off. */
+  private lossPart(device: Device, devices: Device[]) {
+    const loss = lossOf(device.ieee, devices, this.links, this.data.settings.lqi_weak);
+    const row = (ieee: string, text: string) => html`<button class="item" @click=${() => this.choose(ieee)}><span class="im"><span class="in">${this.store.name(ieee)}</span><span class="is">${text}</span></span></button>`;
+    return group("If it goes away", html`
+      ${weightOf(loss)
+        ? html`<div class="list">${loss.cut.map((i) => row(i, "No other known way to the coordinator"))}${loss.children.map((i) => row(i, "Must find another router"))}${loss.weaker.map((i) => row(i, "Only a weak link left"))}</div>`
+        : html`<div class="note">${icon(mdiCheckCircleOutline, 18)}<span>No other device depends on it.</span></div>`}
+      ${this.store.admin
+        ? html`<div class="row" style="border-top:1px solid var(--line)"><span class="lb"><span class="t">People switch it off at the wall ${help("wall")}</span></span><span class="ct">${toggle("People switch it off at the wall", !!device.wall_off, (off) => void this.store.change("device/wall", { ieee: device.ieee, off }))}</span></div>`
+        : nothing}`, { help: "matter" });
+  }
+
   private deviceCard(devices: Device[]) {
     const device = devices.find((d) => d.ieee === this.selected);
+    if (!device && !this.store.old && this.data.unknown.some((u) => u.ieee === this.selected)) return this.ghostCard();
     if (!device) return this.networkCard(devices);
     const { settings, floors } = this.data;
     const byId = new Map(devices.map((d) => [d.ieee, d]));
@@ -298,6 +369,7 @@ export class MapArea extends Area {
         ${room ? html`<span class="chip">${room}</span>` : nothing}
         ${device.online === false ? html`<span class="chip warn">Offline</span>` : nothing}
         ${device.answered === false ? html`<span class="chip warn">Did not answer the scan ${help("silent")}</span>` : nothing}
+        ${device.wall_off ? html`<span class="chip">Switched off at the wall</span>` : nothing}
         ${device.joined === false && !old ? html`<span class="chip warn">No longer in Zigbee2MQTT</span>` : nothing}
       </div>
       <div class="kv"><span>Best link ${help("lqi")}</span><b>${device.best === null ? html`<span class="q">No data ${help("nodata")}</span>` : swatch(quality(device.best, settings), html`<span class="num">${device.best}</span>`)}</b></div>
@@ -329,7 +401,7 @@ export class MapArea extends Area {
         </table></div>
         ${claimed > 1 ? html`<p class="sm muted" style="padding:6px 0">${claimed} routers list it. It uses one of them. ${help("claims")}</p>` : nothing}`
       : html`<div class="empty">No router reported this device</div>`, { help: "hears" })}
-    ${old || device.type !== "EndDevice" ? nothing : this.nextPart(device, byId)}`;
+    ${old || device.type === "Coordinator" ? nothing : device.type === "Router" ? this.lossPart(device, devices) : this.nextPart(device, byId)}`;
   }
 
   /** Where a battery device would probably go without its router. */

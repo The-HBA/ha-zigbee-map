@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 import json
 import logging
+import re
 from typing import Any
 import uuid
 
@@ -22,12 +23,16 @@ from homeassistant.util import dt as dt_util
 
 from . import kinds, protocol
 from .const import LATE_ANSWER_S, TRIGGER_EXTERNAL
+from .health import Health
 
 _LOGGER = logging.getLogger(__name__)
 
 #: Zigbee2MQTT sends every device's last state when it starts, and again half a minute after Home
 #: Assistant starts, each time right after its own "online". That is not a sign of life.
 START_NOISE = timedelta(seconds=60)
+#: NAME/set, NAME/ENDPOINT/set and NAME/set/ATTRIBUTE: someone tells a device to do something.
+SET_TOPIC = re.compile(r"^(?!bridge/)(.+?)/set(?:/.+)?$")
+SET_FAILED = re.compile(r"^Publish 'set' '.*?' to '(.+?)' failed: ")
 
 
 class ScanRefused(HomeAssistantError):
@@ -41,12 +46,14 @@ class Scanner:
         self,
         hass: HomeAssistant,
         base_topic: str,
+        health: Health,
         on_change: Callable[[], None],
         on_scan: Callable[..., Awaitable[None]],
         on_failure: Callable[..., Awaitable[None]],
     ) -> None:
         self.hass = hass
         self.base = base_topic
+        self._health = health
         self._on_change = on_change
         self._on_scan = on_scan
         self._on_failure = on_failure
@@ -76,10 +83,16 @@ class Scanner:
             ("bridge/response/networkmap", self._on_answer),
             ("bridge/request/networkmap", self._on_request),
             ("bridge/logging", self._on_log),
+            ("bridge/health", self._on_health),
             ("+", self._on_device_message),
             ("+/+", self._on_device_message),
             ("+/availability", self._on_availability),
             ("+/+/availability", self._on_availability),
+            ("+/set", self._on_set),
+            ("+/+/set", self._on_set),
+            ("+/+/+/set", self._on_set),
+            ("+/set/+", self._on_set),
+            ("+/+/set/+", self._on_set),
         ):
             self._unsubs.append(await mqtt.async_subscribe(self.hass, f"{self.base}/{topic}", handler))
 
@@ -106,6 +119,7 @@ class Scanner:
         config = _dict(_dict(info).get("config"))
         if not config:
             return
+        self._health.resets = _dict(config.get("health")).get("reset_on_check") is True
         everywhere = _dict(config.get("device_options")).get("availability")
         if everywhere is None:
             everywhere = _dict(config.get("availability")).get("enabled", True)
@@ -142,7 +156,11 @@ class Scanner:
     def _on_availability(self, msg: mqtt.ReceiveMessage) -> None:
         name = msg.topic.removeprefix(f"{self.base}/").removesuffix("/availability")
         if msg.payload:
-            self._availability[name] = _online(msg.payload)
+            before, now = self._availability.get(name), _online(msg.payload)
+            self._availability[name] = now
+            ieee = self._by_name.get(name)
+            if before is not None and before != now and not msg.retain and ieee in self.available:
+                self._health.on_availability(ieee, online=now)
         else:  # taken away: the device was removed or renamed
             self._availability.pop(name, None)
         if name in self._by_name:
@@ -170,6 +188,22 @@ class Scanner:
         now = dt_util.utcnow()
         if self._online_since is None or now - self._online_since > START_NOISE:
             self.last_message[ieee] = now
+            self._health.on_message(ieee)
+
+    @callback
+    def _on_set(self, msg: mqtt.ReceiveMessage) -> None:
+        """Someone gives a device a command. Only the time is noted, to see how long the answer takes."""
+        if msg.retain or not (found := SET_TOPIC.match(msg.topic.removeprefix(f"{self.base}/"))):
+            return
+        name = found[1]
+        ieee = self._by_name.get(name) or self._by_name.get(name.rpartition("/")[0])
+        if ieee is not None:
+            self._health.on_command(ieee)
+
+    @callback
+    def _on_health(self, msg: mqtt.ReceiveMessage) -> None:
+        """Zigbee2MQTT's own count of every device's messages, some minutes apart."""
+        self._health.on_report(_json(msg.payload), retained=msg.retain)
 
     # ------------------------------------------------------------------ scanning
 
@@ -265,13 +299,17 @@ class Scanner:
 
     @callback
     def _on_log(self, msg: mqtt.ReceiveMessage) -> None:
-        """Zigbee2MQTT's log: the only sign of a scan started in its own page, and of silent routers."""
+        """Zigbee2MQTT's log: the only sign of a scan started in its own page, of silent routers and failed commands."""
         payload = msg.payload if isinstance(msg.payload, str) else ""
-        if "network scan" not in payload and "Failed to execute LQI" not in payload:
+        if not any(words in payload for words in ("network scan", "Failed to execute LQI", "Publish 'set'")):
             return
         entry = _json(payload)
         text = entry.get("message") if isinstance(entry, dict) else None
         if not isinstance(text, str):
+            return
+        if failed := SET_FAILED.match(text):
+            if ieee := self._by_name.get(failed[1]):
+                self._health.on_failed(ieee)
             return
         if text.startswith("Starting network scan") and self.running is None:
             self._external("'true'" in text)

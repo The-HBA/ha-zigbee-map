@@ -1,4 +1,4 @@
-/** The base of the four areas: they get the store and draw again whenever the page does. */
+/** The base of the areas: they get the store and draw again whenever the page does. */
 import { LitElement, type PropertyValues } from "lit";
 import type { Store } from "./store";
 import type { Floor, Overview } from "./types";

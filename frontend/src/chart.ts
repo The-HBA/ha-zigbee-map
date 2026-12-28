@@ -14,6 +14,7 @@ export class LineChart extends LitElement {
     points: { attribute: false },
     limits: { attribute: false },
     name: {},
+    unit: {},
     top: { type: Number },
     height: { type: Number },
     width: { state: true },
@@ -24,6 +25,8 @@ export class LineChart extends LitElement {
   /** Horizontal lines with a name, such as "Weak". */
   limits: { value: number; name: string }[] = [];
   name = "";
+  /** Behind the number, such as " ms". */
+  unit = "";
   /** The top of the scale; worked out from the data when 0. */
   top = 0;
   height = 150;
@@ -67,9 +70,10 @@ export class LineChart extends LitElement {
     const known = this.points.filter((p) => p.value !== null);
     if (!known.length) return html`<div class="empty">No data yet</div>`;
     const [w, h] = [this.width, this.height];
-    const [left, right, top, bottom] = [30, 8, 10, 20];
     const highest = Math.max(...known.map((p) => p.value!), 1);
-    const step = this.top ? 50 : ([1, 2, 5, 10, 20, 50, 100, 200, 500].find((s) => highest / s <= 4) ?? 1000);
+    // 1, 2 or 5 with zeros behind: at most four lines
+    const step = this.top ? 50 : ([...Array(24).keys()].map((i) => [1, 2, 5][i % 3] * 10 ** Math.floor(i / 3)).find((s) => highest / s <= 4) ?? highest);
+    const [left, right, top, bottom] = [highest >= 10_000 ? 44 : 34, 8, 10, 20];
     const max = this.top || Math.ceil(highest / step) * step;
     const [t0, t1] = [this.points[0].t, this.points[this.points.length - 1].t];
     const x = (t: number): number => (t1 === t0 ? (left + w - right) / 2 : left + ((t - t0) / (t1 - t0)) * (w - left - right));
@@ -106,7 +110,7 @@ export class LineChart extends LitElement {
     return html`<svg height=${h} viewBox="0 0 ${w} ${h}" role="img" tabindex="0"
         aria-label=${`${this.name}: ${known.length} values, last ${known[known.length - 1].value}`}
         @pointermove=${nearest} @pointerdown=${nearest} @pointerleave=${() => (this.at = null)} @keydown=${move} @blur=${() => (this.at = null)}>
-        ${lines.map((v) => svg`<line class="grid" x1=${left} x2=${w - right} y1=${y(v)} y2=${y(v)}></line><text x=${left - 6} y=${y(v) + 4} text-anchor="end">${v}</text>`)}
+        ${lines.map((v) => svg`<line class="grid" x1=${left} x2=${w - right} y1=${y(v)} y2=${y(v)}></line><text x=${left - 6} y=${y(v) + 4} text-anchor="end">${v.toLocaleString("en")}</text>`)}
         ${this.limits.map((l) => svg`<line class="limit" x1=${left} x2=${w - right} y1=${y(l.value)} y2=${y(l.value)}></line><text x=${w - right} y=${y(l.value) - 3} text-anchor="end">${l.name}</text>`)}
         <text x=${left} y=${h - 4}>${this.points[0].label}</text>
         ${this.points.length > 1 ? svg`<text x=${w - right} y=${h - 4} text-anchor="end">${this.points[this.points.length - 1].label}</text>` : nothing}
@@ -117,7 +121,7 @@ export class LineChart extends LitElement {
           : nothing}
       </svg>
       ${point
-        ? html`<div class="tip" style=${x(point.t) > w / 2 ? `right:${w - x(point.t) + 10}px` : `left:${x(point.t) + 10}px`}><b>${point.value ?? "No data"}</b>${point.label}</div>`
+        ? html`<div class="tip" style=${x(point.t) > w / 2 ? `right:${w - x(point.t) + 10}px` : `left:${x(point.t) + 10}px`}><b>${point.value === null ? "No data" : `${point.value.toLocaleString("en")}${this.unit}`}</b>${point.label}</div>`
         : nothing}`;
   }
 }

@@ -10,6 +10,7 @@ import { fire, group, icon, note, number, row, seg, select, subTabs, toast, togg
 type Tab = "scans" | "signal" | "backup";
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const KEEP = [7, 14, 30, 90, 365];
+const QUIET: (readonly [string, string])[] = [["0", "Automatic"], ["5", "5 minutes"], ["10", "10 minutes"], ["15", "15 minutes"], ["30", "30 minutes"], ["60", "1 hour"], ["180", "3 hours"], ["720", "12 hours"]];
 const SUMMARY: (readonly [string, string])[] = [["90", "3 months"], ["180", "6 months"], ["365", "1 year"], ["730", "2 years"], ["1825", "5 years"], ["0", "Forever"]];
 
 export class SettingsArea extends Area {
@@ -111,6 +112,9 @@ export class SettingsArea extends Area {
       ${group("Signal", html`
         ${row("Weak below", number("Weak below", s.lqi_weak, 1, s.lqi_good - 1, (lqi_weak) => this.set({ lqi_weak })), { help: "limits" })}
         ${row("Good from", number("Good from", s.lqi_good, s.lqi_weak + 1, 255, (lqi_good) => this.set({ lqi_good })), { help: "limits" })}`, { help: "lqi" })}
+      ${group("Network alarm", html`
+        ${row("Down after silence of", select("Down after silence of", QUIET.some(([v]) => v === String(s.quiet_min)) ? QUIET : [...QUIET, [String(s.quiet_min), plural(s.quiet_min, "minute")]], String(s.quiet_min), (v) => this.set({ quiet_min: Number(v) })),
+          { help: "quiet", sub: s.quiet_min ? nothing : `Now ${plural(Math.round(this.data.status.network.limit / 60), "minute")}` })}`)}
       ${group("Access", html`
         ${row("Every user can look", toggle("Every user can look", s.everyone_can_view, (everyone_can_view) => this.set({ everyone_can_view })), { help: "access" })}
         ${row("Zigbee2MQTT address", html`<input class="txt url" type="text" inputmode="url" placeholder="http://… or /…" aria-label="Zigbee2MQTT address" .value=${s.z2m_url} @change=${(e: Event) => this.set({ z2m_url: (e.target as HTMLInputElement).value.trim() })} />`, { help: "z2m", under: this.narrow })}

@@ -1,6 +1,9 @@
 /** What every area of the page shares: the data, the ways to change it, and small things kept per browser. */
-import type { Hass, Link, OldScan, Overview } from "./types";
+import type { Wall } from "./logic";
+import { Field, learn, newPlaces, raster, whereabouts, type Model, type NewPlace, type Raster } from "./signal";
+import type { Floor, Hass, HealthData, Link, OldScan, Overview, Point } from "./types";
 import { errorText, toast } from "./ui";
+import { wallsFor } from "./walls";
 
 const DOMAIN = "zigbee_map";
 const KEPT = "zigbee-map";
@@ -11,8 +14,11 @@ export interface Prefs {
   direction: "weaker" | "stronger";
   names: boolean;
   dark: boolean;
+  /** What lies on the plan: the links, or the estimated signal. */
+  layer: "links" | "signal";
+  unknown: boolean;
 }
-const PREFS: Prefs = { floor: "", links: "best", direction: "weaker", names: true, dark: true };
+const PREFS: Prefs = { floor: "", links: "best", direction: "weaker", names: true, dark: true, layer: "links", unknown: true };
 
 export class Store {
   hass!: Hass;
@@ -86,9 +92,91 @@ export class Store {
     picture?.url.then((url) => URL.revokeObjectURL(url)).catch(() => undefined);
   }
 
+  // ------------------------------------------------------------------------- estimates of the signal
+
+  private walls = new Map<string, { image: string; walls: Wall[] | null }>();
+  private estimate: { key: string; fields: Map<string, Field>; model: Model } | null = null;
+  private rasters = new WeakMap<Field, Raster | null>();
+  private places = new WeakMap<Field, NewPlace[]>();
+  /** The last numbers of the Health tab, so that it does not open empty. */
+  health: HealthData | null = null;
+
+  private wallsOn(floor: Floor): Wall[] | null {
+    if (!floor.image) return [];
+    const { id, image } = floor;
+    const old = this.walls.get(id);
+    if (old?.image === image) return old.walls;
+    this.walls.set(id, { image, walls: null });
+    const mine = this.walls.get(id);
+    this.picture(floor)
+      .then(wallsFor)
+      .then((walls) => {
+        if (this.walls.get(id) !== mine) return;
+        this.walls.set(id, { image, walls });
+        this.changed();
+      })
+      .catch(() => {
+        // Without the picture there is nothing to say about walls: ask again a little later.
+        window.setTimeout(() => {
+          if (this.walls.get(id) !== mine) return;
+          this.walls.delete(id);
+          this.changed();
+        }, 5000);
+      });
+    return null;
+  }
+
+  /** The estimate for every floor with a scale; null while the walls are looked for or before a scan. */
+  fields(): { fields: Map<string, Field>; model: Model } | null {
+    const { data } = this;
+    if (!data?.scan) return null;
+    const floors = data.floors.filter((f) => f.image && f.scaled);
+    const walls = new Map(floors.map((f) => [f.id, this.wallsOn(f)]));
+    if ([...walls.values()].includes(null)) return null;
+    const key = JSON.stringify([
+      data.scan.id, floors.map((f) => [f.id, f.image, f.scale, f.angle, f.tx, f.ty]),
+      data.devices.map((d) => [d.ieee, d.position, d.best, d.online, d.wall_off, d.joined]),
+    ]);
+    if (this.estimate?.key !== key) {
+      const model = learn(data.devices, this.links, floors, walls as Map<string, Wall[]>);
+      this.estimate = { key, model, fields: new Map(floors.map((f) => [f.id, new Field(f, model, walls.get(f.id)!, data.devices)])) };
+    }
+    return this.estimate;
+  }
+
+  areas(field: Field): Raster | null {
+    if (!this.rasters.has(field)) this.rasters.set(field, raster(field));
+    return this.rasters.get(field)!;
+  }
+
+  newPlaces(field: Field): NewPlace[] {
+    if (!this.places.has(field)) this.places.set(field, newPlaces(field, this.data!.devices, this.data!.settings));
+    return this.places.get(field)!;
+  }
+
+  private spots: { of: unknown; unknown: unknown; found: Map<string, { floor: string; at: Point; heard: number }> } | null = null;
+
+  /** Where the unknown devices probably are, by their address. */
+  whereabouts(): Map<string, { floor: string; at: Point; heard: number }> {
+    const estimate = this.fields();
+    const unknown = this.data?.unknown ?? [];
+    if (!estimate) return new Map();
+    const seen = JSON.stringify(unknown);
+    if (this.spots?.of !== estimate || this.spots.unknown !== seen) {
+      const found = new Map<string, { floor: string; at: Point; heard: number }>();
+      for (const one of unknown.slice(0, 20)) {
+        const at = whereabouts(one, this.data!.devices, estimate.fields);
+        if (at) found.set(one.ieee, at);
+      }
+      this.spots = { of: estimate, unknown: seen, found };
+    }
+    return this.spots.found;
+  }
+
   forgetPictures(): void {
     for (const picture of this.pictures.values()) this.release(picture);
     this.pictures.clear();
+    this.walls.clear();
   }
 
   async send(path: string, file: Blob): Promise<Record<string, unknown> | null> {
